@@ -382,7 +382,7 @@ if isUnfolding:
     min_pt_unfolding = template_minpt + template_wpt
     max_pt_unfolding = template_maxpt - template_wpt
     npt_unfolding = args.genBins[0] - 2
-    unfolding_axes, unfolding_cols = differential.get_pt_eta_axes(
+    unfolding_axes, unfolding_cols = differential.get_eta_pt_axes(
         npt_unfolding,
         min_pt_unfolding,
         max_pt_unfolding,

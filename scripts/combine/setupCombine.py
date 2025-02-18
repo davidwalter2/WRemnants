@@ -1195,15 +1195,6 @@ def setup(
         fitresult_data=fitresult_data,
     )
 
-    if args.doStatOnly and isUnfolding and not isPoiAsNoi:
-        # At least one nuisance parameter is needed to run combine impacts (e.g. needed for unfolding postprocessing chain)
-        # TODO: fix combineTF2 to run w/o nuisances
-        datagroups.addNormSystematic(
-            name="dummy",
-            processes=["MCnoQCD"],
-            norm=1.0001,
-        )
-
     decorwidth = args.decorMassWidth or args.fitWidth
     massWeightName = "massWeight_widthdecor" if decorwidth else "massWeight"
     if not (args.doStatOnly and constrainMass):
