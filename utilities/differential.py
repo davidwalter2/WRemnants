@@ -27,7 +27,7 @@ eta_binning = [
 ]  # 18 eta bins
 
 
-def get_pt_eta_axes(
+def get_eta_pt_axes(
     n_bins_pt,
     min_pt,
     max_pt,
@@ -43,21 +43,18 @@ def get_pt_eta_axes(
     )
     logger.debug(f"Gen bins pT: {axis_ptGen.edges}")
 
-    axes = [axis_ptGen]
-    cols = ["ptGen"]
+    if n_bins_eta > 0:
+        axis_absEtaGen = hist.axis.Regular(
+            n_bins_eta, 0, 2.4, underflow=False, overflow=flow_eta, name="absEtaGen"
+        )
+    else:
+        axis_absEtaGen = hist.axis.Variable(
+            eta_binning, underflow=False, overflow=flow_eta, name="absEtaGen"
+        )
+    logger.debug(f"Gen bins |eta|: {axis_absEtaGen.edges}")
 
-    if n_bins_eta is not None:
-        if n_bins_eta > 0:
-            axis_absEtaGen = hist.axis.Regular(
-                n_bins_eta, 0, 2.4, underflow=False, overflow=flow_eta, name="absEtaGen"
-            )
-        else:
-            axis_absEtaGen = hist.axis.Variable(
-                eta_binning, underflow=False, overflow=flow_eta, name="absEtaGen"
-            )
-        axes.append(axis_absEtaGen)
-        cols.append("absEtaGen")
-        logger.debug(f"Gen bins |eta|: {axis_absEtaGen.edges}")
+    axes = [axis_absEtaGen, axis_ptGen]
+    cols = ["absEtaGen", "ptGen"]
 
     if add_out_of_acceptance_axis:
         axes.append(hist.axis.Boolean(name="acceptance"))
@@ -66,7 +63,7 @@ def get_pt_eta_axes(
     return axes, cols
 
 
-def get_pt_eta_charge_axes(
+def get_eta_pt_charge_axes(
     n_bins_pt,
     min_pt,
     max_pt,
@@ -76,7 +73,7 @@ def get_pt_eta_charge_axes(
     add_out_of_acceptance_axis=False,
 ):
 
-    axes, cols = get_pt_eta_axes(
+    axes, cols = get_eta_pt_axes(
         n_bins_pt,
         min_pt,
         max_pt,

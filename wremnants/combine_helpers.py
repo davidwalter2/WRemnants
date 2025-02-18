@@ -360,6 +360,8 @@ def add_noi_unfolding_variations(
         hScale = datagroups.getHistsForProcAndSyst(
             signal_samples[0], "yieldsUnfolding", nominal_name="nominal"
         )
+        if len(signal_samples) > 1:
+            raise NotImplementedError("scalemap not implemented for multiple samples")
         hScale = hScale[{"acceptance": True, **select}]
         hScale.values(flow=True)[...] = abs(hScale.values(flow=True))
         hScale = hScale.project(*axes)
@@ -392,6 +394,7 @@ def add_noi_unfolding_variations(
     else:
 
         def make_poi_variations(h, poi_axes, scale):
+            # detector level histogram
             hNom = h[
                 {
                     **{ax: hist.tag.Slicer()[:: hist.sum] for ax in poi_axes},
