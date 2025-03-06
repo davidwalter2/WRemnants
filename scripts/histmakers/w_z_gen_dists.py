@@ -155,12 +155,12 @@ def build_graph(df, dataset):
     ]  # in common.zprocs
 
     if args.addCharmAxis:
-        axis_massWgen = hist.axis.Variable(
-            [4.0, 13000.0], name="massVgen", underflow=True, overflow=False
-        )
-    else:
         axis_massWgen = hist.axis.Regular(
             120, 0, 120.0, name="massVgen", underflow=True, overflow=True
+        )
+    else:
+        axis_massWgen = hist.axis.Variable(
+            [4.0, 13000.0], name="massVgen", underflow=True, overflow=False
         )
 
     axis_massZgen = hist.axis.Regular(12, 60.0, 120.0, name="massVgen")
