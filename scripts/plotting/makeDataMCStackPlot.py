@@ -353,6 +353,8 @@ if applySelection:
         mcCorr=args.fakeMCCorr,
     )
 
+groups.sum_gen_axes = []
+
 if not args.nominalRef:
     nominalName = args.baseName.rsplit("_", 1)[0]
     groups.setNominalName(nominalName)
@@ -446,6 +448,9 @@ if addVariation:
 
         exclude.append(varname)
         unstack.append(varname)
+
+import pdb
+pdb.set_trace()
 
 groups.sortByYields(args.baseName, nominalName=nominalName)
 histInfo = groups.groups
