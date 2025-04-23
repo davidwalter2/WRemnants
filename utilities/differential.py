@@ -138,7 +138,7 @@ def get_dilepton_axes(
             )
         elif v == "absYVGen":
             # 1 absYVGen for 2 yll bins (negative and positive)
-            edges = reco_edges["yll"].edges
+            edges = reco_edges["yll"]
             if edges[len(edges) // 2] != 0:
                 raise RuntimeError("Central bin edge must be 0")
             axes.append(

@@ -88,6 +88,27 @@ axis_ptl = hist.axis.Regular(100, 0.0, 200.0, name="ptl")
 axis_etal = hist.axis.Regular(50, -2.5, 2.5, name="etal")
 axis_lin = hist.axis.Regular(5, 0, 5, name="lin")
 
+# axes for final cards/fitting
+nominal_axes = [
+    hist.axis.Variable(
+        [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 25, 30, 40, 50, 60, 75, 90, 150],
+        name="ptll",
+        underflow=False,
+        overflow=True,
+    ),
+    hist.axis.Regular(20, -2.5, 2.5, name="yll", overflow=True, underflow=True),
+    common.axis_charge,
+]
+
+# corresponding columns
+nominal_cols = ["ptll", "yll", "TrigLep_charge"]
+
+axis_mt = hist.axis.Regular(200, 0.0, 200, name="mt", underflow=False)
+axis_met = hist.axis.Regular(200, 0, 200, name="MET")
+axis_wlike_met = hist.axis.Regular(200, 0, 200, name="WlikeMET")
+axes_mt = [axis_mt]
+cols_mt = ["transverseMass"]
+
 qcdScaleByHelicity_helper = (
     wremnants.theory_corrections.make_qcd_uncertainty_helper_by_helicity(is_z=True)
 )
@@ -111,7 +132,13 @@ if args.unfolding:
     unfolding_cols = {}
     unfolding_selections = {}
     for level in args.unfoldingLevels:
-        a, c, s = differential.get_dilepton_axes(args.unfoldingAxes, gen_axes, level)
+        a, c, s = differential.get_dilepton_axes(
+            args.unfoldingAxes,
+            {"ptll": nominal_axes[0].edges, "yll": nominal_axes[1].edges},
+            level,
+            add_out_of_acceptance_axis=args.poiAsNoi,
+        )
+
         unfolding_axes[level] = a
         unfolding_cols[level] = c
         unfolding_selections[level] = s
@@ -123,27 +150,6 @@ if args.unfolding:
                     f"Exact unfolding with multiple gen level definitions is not possible, take first one: {args.unfoldingLevels[0]} and continue."
                 )
                 break
-
-# axes for final cards/fitting
-nominal_axes = [
-    hist.axis.Variable(
-        [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 25, 30, 40, 50, 60, 75, 90, 150],
-        name="ptll",
-        underflow=False,
-        overflow=True,
-    ),
-    hist.axis.Regular(20, -2.5, 2.5, name="yll", overflow=True, underflow=True),
-    common.axis_charge,
-]
-
-# corresponding columns
-nominal_cols = ["ptll", "yll", "TrigLep_charge"]
-
-axis_mt = hist.axis.Regular(200, 0.0, 200, name="mt", underflow=False)
-axis_met = hist.axis.Regular(200, 0, 200, name="MET")
-axis_wlike_met = hist.axis.Regular(200, 0, 200, name="WlikeMET")
-axes_mt = [axis_mt]
-cols_mt = ["transverseMass"]
 
 theory_corrs = [*args.theoryCorr, *args.ewTheoryCorr]
 corr_helpers = theory_corrections.load_corr_helpers(
