@@ -115,18 +115,6 @@ qcdScaleByHelicity_helper = (
 axis_ptVgen = qcdScaleByHelicity_helper.hist.axes["ptVgen"]
 axis_chargeVgen = qcdScaleByHelicity_helper.hist.axes["chargeVgen"]
 
-gen_axes = {
-    "ptVGen": hist.axis.Variable(
-        [0, 8, 14, 20, 30, 40, 50, 60, 75, 90, 150],
-        name="ptVGen",
-        underflow=False,
-        overflow=False,
-    ),
-    "absYVGen": hist.axis.Regular(
-        10, 0, 2.5, name="absYVGen", underflow=False, overflow=False
-    ),
-}
-
 if args.unfolding:
     unfolding_axes = {}
     unfolding_cols = {}
