@@ -408,8 +408,10 @@ def make_qcd_uncertainty_helper_by_helicity(is_z=False, filename=None):
     with h5py.File(filename, "r") as h5file:
         results = input_tools.load_results_h5py(h5file)
 
-    def get_helicity_xsecs(suffix=""):
+    def get_helicity_xsecs(suffix="", rebin=True):
         h = results[f"Z{suffix}"] if is_z else results[f"W{suffix}"]
+        if not rebin:
+            return h
 
         # Common.ptV_binning is the approximate 5% quantiles, rounded to integers
         h = hh.rebinHist(h, "ptVgen", common.ptV_binning)
@@ -419,8 +421,8 @@ def make_qcd_uncertainty_helper_by_helicity(is_z=False, filename=None):
             h = hh.rebinHist(h, "massVgen", axis_massVgen.edges[::2])
         return h
 
-    helicity_xsecs = get_helicity_xsecs()
-    helicity_xsecs_lhe = get_helicity_xsecs("_lhe")
+    helicity_xsecs = get_helicity_xsecs(rebin=False)
+    helicity_xsecs_lhe = get_helicity_xsecs("_lhe", rebin=False)
 
     helicity_xsecs_nom = helicity_xsecs[{"muRfact": 1.0j, "muFfact": 1.0j}].values()
 

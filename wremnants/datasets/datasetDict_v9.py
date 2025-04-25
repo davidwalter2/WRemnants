@@ -21,6 +21,9 @@ dataDictV9 = {
     "ZmumuPostVFP": {
         "filepaths": [
             "{BASE_PATH}/DYJetsToMuMu_H2ErratumFix_PDFExt_TuneCP5_13TeV-powhegMiNNLO-pythia8-photos/NanoV9MCPostVFP_{NANO_PROD_TAG}",
+            "{BASE_PATH}/DYJetsToMuMu_H2ErratumFix_TuneCP5_13TeV-powhegMiNNLO-pythia8-photos/NanoV9MCPostVFP_{NANO_PROD_TAG}",
+            "{BASE_PATH}/../y2017v6/DYJetsToMuMu_H2ErratumFix_TuneCP5_13TeV-powhegMiNNLO-pythia8-photos/NanoV9MC2017_{NANO_PROD_TAG}"
+            "{BASE_PATH}/../y2018v6/DYJetsToMuMu_H2ErratumFix_TuneCP5_13TeV-powhegMiNNLO-pythia8-photos/NanoV9MC2017_{NANO_PROD_TAG}"
         ],
         "xsec": common.xsec_DYJetsToMuMu,
         "group": "Zmumu",
@@ -222,11 +225,11 @@ dataDictV9 = {
 # extended version with additional samples (but missing some pdf sets)
 dataDictV9extended = copy.deepcopy(dataDictV9)
 
-dataDictV9extended["ZmumuPostVFP"]["filepaths"].extend(
-    [
-        "{BASE_PATH}/DYJetsToMuMu_H2ErratumFix_TuneCP5_13TeV-powhegMiNNLO-pythia8-photos/NanoV9MCPostVFP_{NANO_PROD_TAG}",
-    ]
-)
+# dataDictV9extended["ZmumuPostVFP"]["filepaths"].extend(
+#     [
+#         "{BASE_PATH}/DYJetsToMuMu_H2ErratumFix_TuneCP5_13TeV-powhegMiNNLO-pythia8-photos/NanoV9MCPostVFP_{NANO_PROD_TAG}",
+#     ]
+# )
 
 dataDictV9extended["ZtautauPostVFP"]["filepaths"].extend(
     [
