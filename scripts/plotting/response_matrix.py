@@ -409,9 +409,13 @@ for g_name, group in datagroups.items():
             else:
                 genFlow = False
 
+
+
             if axes[0].startswith("abs("):
                 # mirror axis at half
                 hist2d = histo[select].project(axes[0][4:-1], *axes[1:])
+                # disable flow for reco axis
+                hist2d = hh.disableFlow(hist2d, axes[0])
                 nbins = len(hist2d.axes.edges[0]) - 1
                 values = (
                     hist2d.values(flow=genFlow)[: int(nbins / 2)][::-1]
@@ -420,6 +424,8 @@ for g_name, group in datagroups.items():
                 xbins = hist2d.axes[0].edges[int(nbins / 2) :]
             else:
                 hist2d = histo[select].project(*axes)
+                # disable flow for reco axis
+                hist2d = hh.disableFlow(hist2d, axes[0])
                 if len(hist2d.axes[0]) == len(hist2d.axes[1]) + 1:
                     hist2d = hh.disableFlow(hist2d, hist2d.axes[0].name)
                 values = hist2d.values(flow=genFlow)
@@ -497,6 +503,9 @@ for g_name, group in datagroups.items():
 
             ax.set_xlabel(translate_label[axes[0]])
             ax.set_ylabel(translate_label[axes[1]])
+
+            # import pdb
+            # pdb.set_trace()
 
             hep.hist2dplot(
                 values, xbins=xbins, ybins=ybins, cmin=0
