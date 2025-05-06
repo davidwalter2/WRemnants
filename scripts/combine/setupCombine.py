@@ -1503,6 +1503,20 @@ def setup(
             passSystToFakes=passSystToFakes,
         )
 
+    if args.logNormalWmunu != 0:
+        datagroups.addNormSystematic(
+            name="CMS_Wmunu",
+            processes=["Wmunu"],
+            groups=[
+                f"CMS_background",
+                *(["experiment", "expNoCalib"] if args.logNormalWmunu > 0 else []),
+            ],
+            passToFakes=passSystToFakes,
+            noi=args.logNormalWmunu < 0,
+            noConstraint=args.logNormalWmunu < 0,
+            norm=abs(args.logNormalWmunu),
+        )
+
     if xnorm or genfit:
         return datagroups
 
