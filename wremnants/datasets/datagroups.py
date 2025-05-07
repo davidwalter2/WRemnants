@@ -584,6 +584,9 @@ class Datagroups(object):
                 else:
                     scale *= self.lumiScale
 
+                # h = hh.rebinHist(h, "ptGen", [28,30,32,34,36,38,40,42,44,46,48,50,54,60])
+                # h = hh.rebinHist(h, "absEtaGen", [0.0,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1.0,1.1,1.2,1.3,1.5,1.7,1.9,2.4])
+
                 if not np.isclose(scale, 1, rtol=0, atol=1e-10):
                     logger.debug(f"Scale hist with {scale}")
                     h = hh.scaleHist(h, scale, createNew=False)
@@ -1240,6 +1243,7 @@ class Datagroups(object):
         logger.info(f"Add data histogram")
         if data_obs_hist.axes.name != self.fit_axes:
             data_obs_hist = data_obs_hist.project(*self.fit_axes)
+
         self.writer.add_data(data_obs_hist, self.channel)
 
     def addNormSystematic(self, norm, **kwargs):
