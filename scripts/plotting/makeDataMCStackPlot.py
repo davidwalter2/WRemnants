@@ -353,6 +353,8 @@ if applySelection:
         mcCorr=args.fakeMCCorr,
     )
 
+groups.sum_gen_axes = []
+
 if not args.nominalRef:
     nominalName = args.baseName.rsplit("_", 1)[0]
     groups.setNominalName(nominalName)
