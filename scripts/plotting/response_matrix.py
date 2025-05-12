@@ -146,6 +146,7 @@ def plot_resolution(
     selections_slices,
     suffix=None,
     normalize=False,
+    linewidth=2,
 ):
     # plot slices of gen bins in 1D reco space
 
@@ -163,6 +164,8 @@ def plot_resolution(
             [translate_label[a].replace(r"[\mathrm{GeV}]", "") for a in axes_reco]
         )
         xlabel = xlabel.replace(r"-$\mathrm{Reco}", "-$") + " bin"
+
+    cmap = plt.get_cmap('tab10')
 
     for sel, idx in selections_global:
         if sel is not None:
@@ -187,7 +190,7 @@ def plot_resolution(
         ax.set_ylabel(ylabel)
 
         xedges = None
-        for sel2, idx2 in selections_slices:
+        for i, (sel2, idx2) in enumerate(selections_slices):
             if (
                 (
                     idx2 not in [hist.underflow, hist.overflow]
@@ -224,7 +227,7 @@ def plot_resolution(
             if normalize:
                 values /= abs(values).sum()
 
-            ax.stairs(values, edges=h1d.axes[0].edges, label=label)
+            ax.stairs(values, edges=h1d.axes[0].edges, label=label, color=cmap(i), linewidth=linewidth)
 
             if xedges is None:
                 xedges = h1d.axes[0].edges
@@ -292,117 +295,132 @@ for g_name, group in datagroups.items():
             else {"charge": -1.0j if channel == "minus" else 1.0j}
         )
 
-        # plot slices of resolution
-        if all(x in histo.axes.name for x in ["pt", "ptGen", "absEtaGen"]):
-            plot_resolution(
-                histo,
-                axes_reco="pt",
-                axis_gen="ptGen",
-                selections_global=(("absEtaGen", 0), ("absEtaGen", 17)),
-                selections_slices=(("ptGen", 0), ("ptGen", 6), ("ptGen", 13)),
-            )
-        if all(x in histo.axes.name for x in ["ptGen", "eta", "absEtaGen"]):
-            plot_resolution(
-                histo,
-                axes_reco="abs(eta)",
-                axis_gen="absEtaGen",
-                selections_global=(("ptGen", 0), ("ptGen", 13)),
-                selections_slices=(
-                    ("absEtaGen", 0),
-                    ("absEtaGen", 8),
-                    ("absEtaGen", 17),
-                ),
-            )
+        # # plot slices of resolution
+        # if all(x in histo.axes.name for x in ["pt", "ptGen", "absEtaGen"]):
+        #     plot_resolution(
+        #         histo,
+        #         axes_reco="pt",
+        #         axis_gen="ptGen",
+        #         selections_global=(("absEtaGen", 0), ("absEtaGen", 17)),
+        #         selections_slices=(("ptGen", 0), ("ptGen", 6), ("ptGen", 13)),
+        #     )
+        # if all(x in histo.axes.name for x in ["ptGen", "eta", "absEtaGen"]):
+        #     plot_resolution(
+        #         histo,
+        #         axes_reco="abs(eta)",
+        #         axis_gen="absEtaGen",
+        #         selections_global=(("ptGen", 0), ("ptGen", 13)),
+        #         selections_slices=(
+        #             ("absEtaGen", 0),
+        #             ("absEtaGen", 8),
+        #             ("absEtaGen", 17),
+        #         ),
+        #     )
 
-        if all(x in histo.axes.name for x in ["ptll", "ptVGen", "absYVGen"]):
-            plot_resolution(
-                histo,
-                axes_reco="ptll",
-                axis_gen="ptVGen",
-                selections_global=(
-                    ("absYVGen", 0),
-                    ("absYVGen", 3),
-                ),
-                selections_slices=(
-                    ("ptVGen", 0),
-                    ("ptVGen", 8),
-                    ("ptVGen", hist.overflow),
-                ),
-            )
-        if all(x in histo.axes.name for x in ["ptll", "ptVGen", "absYVGen"]):
-            plot_resolution(
-                histo,
-                axes_reco="abs(yll)",
-                axis_gen="absYVGen",
-                selections_global=(
-                    ("ptVGen", 0),
-                    ("ptVGen", 10),
-                ),
-                selections_slices=(
-                    ("absYVGen", 0),
-                    ("absYVGen", 2),
-                    ("absYVGen", hist.overflow),
-                ),
-            )
+        # if all(x in histo.axes.name for x in ["ptll", "ptVGen", "absYVGen"]):
+        #     plot_resolution(
+        #         histo,
+        #         axes_reco="ptll",
+        #         axis_gen="ptVGen",
+        #         selections_global=(
+        #             ("absYVGen", 0),
+        #             ("absYVGen", 1),
+        #             ("absYVGen", 2),
+        #             ("absYVGen", 3),
+        #             ("absYVGen", 4),
+        #         ),
+        #         selections_slices=(
+        #             ("ptVGen", 0),
+        #             ("ptVGen", 1),
+        #             ("ptVGen", 2),
+        #             ("ptVGen", 10),
+        #             ("ptVGen", 11),
+        #             ("ptVGen", 12),
+        #             ("ptVGen", 15),
+        #             ("ptVGen", 16),
+        #             ("ptVGen", 17),
+        #         ),
+        #     )
+        # if all(x in histo.axes.name for x in ["ptll", "ptVGen", "absYVGen"]):
+        #     plot_resolution(
+        #         histo,
+        #         axes_reco="abs(yll)",
+        #         axis_gen="absYVGen",
+        #         selections_global=(
+        #             ("ptVGen", 0),
+        #             ("ptVGen", 5),
+        #             ("ptVGen", 10),
+        #             ("ptVGen", 15),
+        #             ("ptVGen", 18),
+        #         ),
+        #         selections_slices=(
+        #             ("absYVGen", 0),
+        #             ("absYVGen", 1),
+        #             ("absYVGen", 2),
+        #             ("absYVGen", 3),
+        #             ("absYVGen", 4),
+        #             # ("absYVGen", hist.overflow),
+        #         ),
+        #     )
 
-        if all(x in histo.axes.name for x in ["cosThetaStarll", "helicitySig"]):
-            plot_resolution(
-                histo,
-                axes_reco="cosThetaStarll",
-                axis_gen="helicitySig",
-                selections_global=((None, None),),
-                selections_slices=([("helicitySig", i) for i in range(0, 9)]),
-                normalize=True,
-            )
-        if all(x in histo.axes.name for x in ["phiStarll", "helicitySig"]):
-            plot_resolution(
-                histo,
-                axes_reco="phiStarll",
-                axis_gen="helicitySig",
-                selections_global=((None, None),),
-                selections_slices=([("helicitySig", i) for i in range(0, 9)]),
-                normalize=True,
-            )
+        # if all(x in histo.axes.name for x in ["cosThetaStarll", "helicitySig"]):
+        #     plot_resolution(
+        #         histo,
+        #         axes_reco="cosThetaStarll",
+        #         axis_gen="helicitySig",
+        #         selections_global=((None, None),),
+        #         selections_slices=([("helicitySig", i) for i in range(0, 9)]),
+        #         normalize=True,
+        #     )
+        # if all(x in histo.axes.name for x in ["phiStarll", "helicitySig"]):
+        #     plot_resolution(
+        #         histo,
+        #         axes_reco="phiStarll",
+        #         axis_gen="helicitySig",
+        #         selections_global=((None, None),),
+        #         selections_slices=([("helicitySig", i) for i in range(0, 9)]),
+        #         normalize=True,
+        #     )
 
-        if all(
-            x in histo.axes.name for x in ["cosThetaStarll", "phiStarll", "helicitySig"]
-        ):
-            plot_resolution(
-                histo,
-                axes_reco=["cosThetaStarll", "phiStarll"],
-                axis_gen="helicitySig",
-                selections_global=((None, None),),
-                selections_slices=([("helicitySig", i) for i in range(0, 9)]),
-                normalize=True,
-            )
-            for i in range(0, 9):
-                plot_resolution(
-                    histo,
-                    axes_reco=["cosThetaStarll", "phiStarll"],
-                    axis_gen="helicitySig",
-                    selections_global=((None, None),),
-                    selections_slices=(("helicitySig", i),),
-                    suffix=f"HelicityIdx{i}",
-                    normalize=False,
-                )
-                plot_resolution(
-                    histo,
-                    axes_reco="ptll",
-                    axis_gen="helicitySig",
-                    selections_global=((None, None),),
-                    selections_slices=(("helicitySig", i),),
-                    suffix=f"HelicityIdx{i}",
-                    normalize=False,
-                )
-                plot_resolution(
-                    histo,
-                    axes_reco="abs(yll)",
-                    axis_gen="helicitySig",
-                    selections_global=((None, None),),
-                    selections_slices=(("helicitySig", i),),
-                    suffix=f"HelicityIdx{i}",
-                    normalize=False,
-                )
+        # if all(
+        #     x in histo.axes.name for x in ["cosThetaStarll", "phiStarll", "helicitySig"]
+        # ):
+        #     plot_resolution(
+        #         histo,
+        #         axes_reco=["cosThetaStarll", "phiStarll"],
+        #         axis_gen="helicitySig",
+        #         selections_global=((None, None),),
+        #         selections_slices=([("helicitySig", i) for i in range(0, 9)]),
+        #         normalize=True,
+        #     )
+        #     for i in range(0, 9):
+        #         plot_resolution(
+        #             histo,
+        #             axes_reco=["cosThetaStarll", "phiStarll"],
+        #             axis_gen="helicitySig",
+        #             selections_global=((None, None),),
+        #             selections_slices=(("helicitySig", i),),
+        #             suffix=f"HelicityIdx{i}",
+        #             normalize=False,
+        #         )
+        #         plot_resolution(
+        #             histo,
+        #             axes_reco="ptll",
+        #             axis_gen="helicitySig",
+        #             selections_global=((None, None),),
+        #             selections_slices=(("helicitySig", i),),
+        #             suffix=f"HelicityIdx{i}",
+        #             normalize=False,
+        #         )
+        #         plot_resolution(
+        #             histo,
+        #             axes_reco="abs(yll)",
+        #             axis_gen="helicitySig",
+        #             selections_global=((None, None),),
+        #             selections_slices=(("helicitySig", i),),
+        #             suffix=f"HelicityIdx{i}",
+        #             normalize=False,
+        #         )
 
         for axes_string in args.axes:
             axes = axes_string.split("-")
@@ -415,10 +433,11 @@ for g_name, group in datagroups.items():
                 genFlow = False
 
             if axes[0].startswith("abs("):
+                axis0=axes[0][4:-1]
                 # mirror axis at half
-                hist2d = histo[select].project(axes[0][4:-1], *axes[1:])
+                hist2d = histo[select].project(axis0, *axes[1:])
                 # disable flow for reco axis
-                hist2d = hh.disableFlow(hist2d, axes[0])
+                hist2d = hh.disableFlow(hist2d, axis0)
                 nbins = len(hist2d.axes.edges[0]) - 1
                 values = (
                     hist2d.values(flow=genFlow)[: int(nbins / 2)][::-1]
