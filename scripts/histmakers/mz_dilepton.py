@@ -137,7 +137,7 @@ if "yll" in args.axes:
     edges_yll = common.yll_10quantiles_binning
     edges_absYll = edges_yll[len(edges_yll) // 2 :]
     axis_yll = hist.axis.Variable(edges_yll, name="yll")
-    axis_absYll = hist.axis.Regular(edges_absYll, name="absYll", underflow=False)
+    axis_absYll = hist.axis.Variable(edges_absYll, name="absYll", underflow=False)
 else:
     axis_yll = hist.axis.Regular(20, -2.5, 2.5, name="yll")
     axis_absYll = hist.axis.Regular(10, 0.0, 2.5, name="absYll", underflow=False)
