@@ -1538,6 +1538,9 @@ def build_graph(df, dataset):
 
     df = df.Define("passMT", f"transverseMass >= {mtw_min}")
 
+    print(ROOT.RDF.SaveGraph(df, "/home/submit/david_w/ceph/WMassAnalysis/results_histmaker/250512_test/graph_passMT.dot"))
+    ROOT.RDF.SaveGraph(df, "/home/submit/david_w/ceph/WMassAnalysis/results_histmaker/250512_test/graph_passMT.dot")
+
     if auxiliary_histograms:
 
         # control plots, lepton, met, to plot them later (need eta-pt to make fakes)
@@ -1700,6 +1703,7 @@ def build_graph(df, dataset):
                 tensor_axes=[axis_helicity],
             )
         )
+
         setTheoryAgnosticGraph(df, results, dataset, reco_sel_GF, era, axes, cols, args)
         # End graph here only for standard theory agnostic analysis, otherwise use same loop as traditional analysis
         return results, weightsum
@@ -1781,6 +1785,9 @@ def build_graph(df, dataset):
                 storage=hist.storage.Double(),
             )
         )
+
+        print(ROOT.RDF.SaveGraph(df, "/home/submit/david_w/ceph/WMassAnalysis/results_histmaker/250512_test/graph_nominal.json"))
+        ROOT.RDF.SaveGraph(df, "/home/submit/david_w/ceph/WMassAnalysis/results_histmaker/250512_test/graph_nominal.json")
 
         if args.makeMCefficiency:
             axes_WeffMC = [
