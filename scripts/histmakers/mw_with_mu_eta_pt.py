@@ -924,6 +924,9 @@ def build_graph(df, dataset):
             df, dataset, "goodMuons", era=era
         )
 
+    print("goodMuons_passIso0")
+    ROOT.RDF.SaveGraph(df, "/ceph/submit/data/user/d/david_w/WMassAnalysis/results_histmaker/250513_test/graph_apply_triggermatching_muon.dot")
+
     if isWorZ:
         df = muon_validation.define_cvh_reco_muon_kinematics(df)
         reco_sel = "vetoMuonsPre"
@@ -988,6 +991,10 @@ def build_graph(df, dataset):
     df = df.Alias(
         "goodMuons_passIso0", "passIso"
     )  # for more flexible handling of efficiency helpers, coherently with Wlike and dilepton histmakers
+
+    print("goodMuons_passIso0")
+    ROOT.RDF.SaveGraph(df, "/ceph/submit/data/user/d/david_w/WMassAnalysis/results_histmaker/250513_test/graph_goodMuons_passIso0.dot")
+
 
     ########################################################################
     # gen match to bare muons to select only prompt muons from MC processes, but also including tau decays (defined here because needed for veto SF)
@@ -1249,6 +1256,9 @@ def build_graph(df, dataset):
     df = df.Define(
         "deltaPhiMuonMet", "std::abs(wrem::deltaPhi(goodMuons_phi0,MET_corr_rec_phi))"
     )
+
+    print("transverseMass")
+    ROOT.RDF.SaveGraph(df, "/ceph/submit/data/user/d/david_w/WMassAnalysis/results_histmaker/250513_test/graph_transverseMass.dot")
 
     if auxiliary_histograms:
         # would move the following in a function but there are too many dependencies on axes defined in the main loop
@@ -1535,8 +1545,10 @@ def build_graph(df, dataset):
         df = df.Filter(
             f"deltaPhiMuonMet > {dphiMuonMetCut}"
         )  # pi/4 was found to be a good threshold for signal with mT > 40 GeV
-
+    
+    print("passMT")
     df = df.Define("passMT", f"transverseMass >= {mtw_min}")
+    ROOT.RDF.SaveGraph(df, "/ceph/submit/data/user/d/david_w/WMassAnalysis/results_histmaker/250513_test/mydot.dot")
 
     if auxiliary_histograms:
 
