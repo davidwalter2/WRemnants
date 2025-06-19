@@ -6,11 +6,11 @@ import numpy as np
 from scipy.stats import chi2
 
 from utilities import parsing
-from utilities.io_tools import input_tools, output_tools
+from utilities.io_tools import input_tools
 from utilities.styles import styles
-from wremnants import plot_tools, theory_tools
+from wremnants import theory_tools
 from wums import boostHistHelpers as hh
-from wums import logging
+from wums import logging, output_tools, plot_tools
 
 if __name__ == "__main__":
     parser = parsing.plot_parser()
@@ -70,7 +70,7 @@ if __name__ == "__main__":
             hhelicity = hhelicity[
                 {"muRfact": 1j, "muFfact": 1j, "chargeVgen": 0, "massVgen": 0}
             ]
-            hhelicity = hh.disableFlow(hhelicity, "absYVGen")
+            hhelicity = hh.disableFlow(hhelicity, "absYVgen")
 
             if len(args.helicities) > 1 and args.plotSum:
                 if helicity_sum[key] is None:
@@ -123,7 +123,9 @@ if __name__ == "__main__":
 
     colors = mpl.colormaps["tab10"]
 
-    for var in ("absYVGen", "ptVGen"):
+    for var in ("absYVgen", "ptVgen"):
+
+        xlabel = plot_tools.get_axis_label(styles, [var], var)
 
         hists1d = {
             k: [h.project(var, "helicity") for h in v] for k, v in helicities.items()
@@ -160,7 +162,7 @@ if __name__ == "__main__":
             )
             fig, ax1 = plot_tools.figure(
                 next(iter(h1ds.values()))[0],
-                xlabel=styles.xlabels.get(var, var),
+                xlabel=xlabel,
                 ylabel=ylabel,
                 grid=False,
                 automatic_scale=False,
@@ -216,7 +218,7 @@ if __name__ == "__main__":
             x_min, x_max = ax1.get_xlim()
             plt.plot([x_min, x_max], [0, 0], color="black", linestyle="--")
 
-            ax1.set_ylim([y_min - yrange * 0.1, y_max + yrange * 0.2])
+            ax1.set_ylim([min(0, y_min - yrange * 0.1), max(0, y_max + yrange * 0.2)])
 
             plot_tools.add_cms_decor(
                 ax1, args.cmsDecor, data=False, lumi=None, loc=args.logoPos
@@ -234,7 +236,7 @@ if __name__ == "__main__":
             if args.postfix:
                 outfile += f"_{args.postfix}"
             plot_tools.save_pdf_and_png(outdir, outfile)
-            plot_tools.write_index_and_log(outdir, outfile, args=args)
+            output_tools.write_index_and_log(outdir, outfile, args=args)
 
     if output_tools.is_eosuser_path(args.outpath) and args.eoscp:
         output_tools.copy_to_eos(outdir, args.outpath, args.outfolder)
