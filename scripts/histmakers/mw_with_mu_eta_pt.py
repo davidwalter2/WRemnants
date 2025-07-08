@@ -885,13 +885,15 @@ def build_graph(df, dataset):
     if args.xnormOnly:
         return results, weightsum
 
-    if not args.makeMCefficiency and not args.noTrigger:
-        # remove trigger, it will be part of the efficiency selection for passing trigger
-        df = df.Filter(muon_selections.hlt_string(era))
+    # if not args.makeMCefficiency and not args.noTrigger:
+    #     # remove trigger, it will be part of the efficiency selection for passing trigger
+    #     df = df.Filter(muon_selections.hlt_string(era))
 
     df = muon_calibration.define_corrected_muons(
         df, cvh_helper, jpsi_helper, args, dataset, smearing_helper, bias_helper
     )
+
+    df_all = df
 
     df = muon_selections.select_veto_muons(
         df,
@@ -1796,6 +1798,39 @@ def build_graph(df, dataset):
     if isQCDMC:
         unweighted = df.HistoBoost("unweighted", axes, cols)
         results.append(unweighted)
+
+    df = df.Filter("goodMuons_pt0 > 26 && goodMuons_pt0 < 56")
+    df = df.Filter("abs(goodMuons_eta0) < 2.4")
+
+    axis_genMV = hist.axis.Regular(120, 0, 120, name = "massVgen", underflow=False)
+    axis_genPtV = hist.axis.Variable(common.ptV_binning, underflow=False, name = "ptVgen") 
+    axis_genMaxPt = hist.axis.Regular(30, 0, 30, name = "maxPtgen") 
+
+    # # results.append(df.HistoBoost(\"nominal_massVgen\", [axis_genMV, *axes_abcd], [\"massVgen\", \"transverseMass\", \"goodMuons_relIso0\",\"nominal_weight\"], storage=hist.storage.Weight()))
+    # results.append(df.HistoBoost("nominal_massVgen_ptVgen", [axis_genMV, axis_genPtV, *axes_abcd], ["massVgen", "ptVgen", "transverseMass", "goodMuons_relIso0","nominal_weight"], storage=hist.storage.Weight()))
+    
+    # preFSR
+    df = theory_tools.define_prefsr_vars(df)
+    results.append(df.HistoBoost("nominal_massVgen_maxPtgen", [axis_genMV, axis_genMaxPt, *axes_abcd], ["massVgen", "maxPtgen", "transverseMass", "goodMuons_relIso0","nominal_weight"], storage=hist.storage.Weight()))
+    
+    df_all = theory_tools.define_prefsr_vars(df_all)
+    results.append(df_all.HistoBoost("gen_massVgen_maxPtgen", [axis_genMV, axis_genMaxPt], ["massVgen", "maxPtgen","weight"], storage=hist.storage.Weight()))
+
+    if isZveto:
+        # LHE
+        df = theory_tools.define_lhe_vars(df)
+        results.append(df.HistoBoost("nominal_massVlhe_maxPtlhe", [axis_genMV, axis_genMaxPt, *axes_abcd], ["massVlhe", "maxPtlhe", "transverseMass", "goodMuons_relIso0","nominal_weight"], storage=hist.storage.Weight()))
+
+        df_all = theory_tools.define_lhe_vars(df_all)
+        results.append(df_all.HistoBoost("gen_massVlhe_maxPtlhe", [axis_genMV, axis_genMaxPt], ["massVlhe", "maxPtlhe","weight"], storage=hist.storage.Weight()))
+
+
+
+    # results.append(df.HistoBoost("nominal_mt", [axis_genMV, axis_mt, axis_isoCat], ["massVgen", "transverseMass", "goodMuons_relIso0","nominal_weight"], storage=hist.storage.Weight()))
+    # results.append(df.HistoBoost("nominal_met", [axis_genMV, axis_met, *axes_abcd], ["massVgen", "MET_corr_rec_pt", "goodMuons_relIso0","nominal_weight"], storage=hist.storage.Weight()))
+
+    # # post FSR
+    # results.append(df.HistoBoost("nominal_dressedMV", [axis_genMV, *axes_abcd], ["dressed_MV", "transverseMass", "goodMuons_relIso0","nominal_weight"], storage=hist.storage.Weight()))
 
     nominal_withUt = df.HistoBoost(
         "nominal_withUt",

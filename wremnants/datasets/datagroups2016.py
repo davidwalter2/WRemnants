@@ -22,10 +22,21 @@ def make_datagroups_2016(
         members=dg.get_members_from_results(startswith=["Ztautau"]),
     )
     dg.addGroup(
-        "PhotonInduced",
-        members=dg.get_members_from_results(startswith=["GG", "QG"]),
+        "GGToLLMass5to50",
+        members=dg.get_members_from_results(startswith=["GGToLLMass5to50",]),
     )
-
+    dg.addGroup(
+        "GGToLL",
+        members=dg.get_members_from_results(startswith=["GGToLLPostVFP",]),
+    )
+    dg.addGroup(
+        "QGToDYQTo2L",
+        members=dg.get_members_from_results(startswith=["QGToDYQTo2LPostVFP"]),
+    )
+    dg.addGroup(
+        "QGToWQToLNu",
+        members=dg.get_members_from_results(startswith=["QGToWQToLNuPostVFP"]),
+    )
     if pseudodata_pdfset and dg.combine:
         dg.addGroup(
             f"pdf{pseudodata_pdfset.upper()}_sum",
