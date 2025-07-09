@@ -115,7 +115,7 @@ datasets = getDatasets(
 )
 
 # dilepton invariant mass cuts
-mass_min, mass_max = common.get_default_mz_window()
+mass_min, mass_max = 0, 120 #common.get_default_mz_window()
 
 ewMassBins = theory_tools.make_ew_binning(mass=91.1535, width=2.4932, initialStep=0.010)
 
@@ -140,37 +140,38 @@ else:
 
 # available axes for dilepton validation plots
 all_axes = {
-    "mll": hist.axis.Variable(
-        [
-            60,
-            70,
-            75,
-            78,
-            80,
-            82,
-            84,
-            85,
-            86,
-            87,
-            88,
-            89,
-            90,
-            91,
-            92,
-            93,
-            94,
-            95,
-            96,
-            97,
-            98,
-            100,
-            102,
-            105,
-            110,
-            120,
-        ],
-        name="mll",
-    ),
+    "mll": hist.axis.Regular(120, 0, 120, name="mll",),
+    # "mll": hist.axis.Variable(
+    #     [
+    #         60,
+    #         70,
+    #         75,
+    #         78,
+    #         80,
+    #         82,
+    #         84,
+    #         85,
+    #         86,
+    #         87,
+    #         88,
+    #         89,
+    #         90,
+    #         91,
+    #         92,
+    #         93,
+    #         94,
+    #         95,
+    #         96,
+    #         97,
+    #         98,
+    #         100,
+    #         102,
+    #         105,
+    #         110,
+    #         120,
+    #     ],
+    #     name="mll",
+    # ),
     "yll": axis_yll,
     "absYll": axis_absYll,
     "ptll": hist.axis.Variable(dilepton_ptV_binning, name="ptll", underflow=False),
