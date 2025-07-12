@@ -373,13 +373,14 @@ if args.unfolding:
     unfolding_axes = {}
     unfolding_cols = {}
     for level in args.unfoldingLevels:
+        # for poi as noi, need gen eta overflow bin and out of acceptance axes to keep all events and be able to reconstruct corresponding reco histogram
         a, c = differential.get_pt_eta_charge_axes(
             level,
             npt_unfolding,
             min_pt_unfolding,
             max_pt_unfolding,
             args.unfoldingBins[0] if "absEtaGen" in args.unfoldingAxes else None,
-            flow_eta=args.poiAsNoi,
+            flow_eta=args.poiAsNoi, 
             add_out_of_acceptance_axis=args.poiAsNoi,
         )
         unfolding_axes[level] = a
