@@ -461,6 +461,8 @@ def define_lhe_vars(df):
         )
     else:
         df = df.Alias("csAngularMomentslhe_wnom", "csAngularMomentslhe")
+    
+    df = df.Define("maxPtlhe", "LHEPart_pt[lheLep_idx] > LHEPart_pt[lheAntiLep_idx]? LHEPart_pt[lheLep_idx] : LHEPart_pt[lheAntiLep_idx]")
 
     return df
 
@@ -511,6 +513,8 @@ def define_prefsr_vars(df):
     df = df.Define(
         "mTVgen", "wrem::mt_2(genl.pt(), genl.phi(), genlanti.pt(), genlanti.phi())"
     )
+
+    df = df.Define("maxPtgen", "ptgen > ptOthergen? ptgen : ptOthergen")
 
     return df
 
@@ -701,6 +705,7 @@ def define_postfsr_vars(df, mode=None):
             df = df.DefinePerSample("postfsrChargeV", "0")
         else:
             df = df.Define("postfsrChargeV", "postfsrLep_charge")
+
 
     return df
 

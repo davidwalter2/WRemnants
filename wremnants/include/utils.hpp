@@ -28,6 +28,54 @@ ROOT::VecOps::RVec<T> absVal(const ROOT::VecOps::RVec<T> &val) {
   return res;
 }
 
+double max_pt(const double pt1, const double pt2, const double prefsr_pt1, const double prefsr_pt2, const double postfsr_pt1, const double postfsr_pt2, const long n){//, const RVec<bool> &vPre, const RVec<bool> &vPost) {
+
+  // int nPre = 0;
+  // for (unsigned int i = 0; i < vPre.size(); ++i) {
+  //   if (vPre[i]){
+  //     nPre++;
+  //   }
+  // }
+
+  // int nPost = 0;
+  // for (unsigned int i = 0; i < vPost.size(); ++i) {
+  //   if (vPost[i]){
+  //     nPost++;
+  //   }
+  // }
+
+  if(pt1 > pt2){
+    if(pt1 < 10){
+      std::cout<<"---"<<std::endl;
+      std::cout<<"event "<< n<<std::endl;
+      // std::cout<<"N(PreFSR) "<< nPre <<std::endl;
+      // std::cout<<"N(PostFSR) "<< nPost <<std::endl;
+      std::cout<<"LHE pT with "<< pt2 <<" (1)"<<std::endl;
+      std::cout<<"Pre FSR pT with "<< prefsr_pt1 <<" (1)"<<std::endl;
+      std::cout<<"Post FSR pT with "<< postfsr_pt1 <<" (1)"<<std::endl;
+      std::cout<<"LHE pT with "<< pt1 <<" (2)"<<std::endl;
+      std::cout<<"Pre FSR pT with "<< prefsr_pt2 <<" (2)"<<std::endl;
+      std::cout<<"Post FSR pT with "<< postfsr_pt2 <<" (2)"<<std::endl;
+    }
+    return pt1;
+  }
+  else{
+    if(pt2 < 10){
+      std::cout<<"---"<<std::endl;
+      std::cout<<"event "<< n<<std::endl;
+      // std::cout<<"N(PreFSR) "<< nPre <<std::endl;
+      // std::cout<<"N(PostFSR) "<< nPost <<std::endl;
+      std::cout<<"LHE pT with "<< pt2 <<" (1)"<<std::endl;
+      std::cout<<"Pre FSR pT with "<< prefsr_pt1 <<" (1)"<<std::endl;
+      std::cout<<"Post FSR pT with "<< postfsr_pt1 <<" (1)"<<std::endl;
+      std::cout<<"LHE pT with "<< pt1 <<" (2)"<<std::endl;
+      std::cout<<"Pre FSR pT with "<< prefsr_pt2 <<" (2)"<<std::endl;
+      std::cout<<"Post FSR pT with "<< postfsr_pt2 <<" (2)"<<std::endl;
+    }
+    return pt2;
+  }
+}
+
 template <typename T> bool printVar(const T &var) {
   std::cout << var << std::endl;
   return 1;
