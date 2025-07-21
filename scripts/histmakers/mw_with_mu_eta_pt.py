@@ -709,6 +709,25 @@ def build_graph(df, dataset):
 
     weightsum = df.SumAndCount("weight")
 
+    axis_genMV = hist.axis.Regular(120, 0, 120, name = "massVgen", underflow=False)
+    axis_genPtV = hist.axis.Variable(common.ptV_binning, underflow=False, name = "ptVgen") 
+    axis_genMaxPt = hist.axis.Regular(30, 0, 30, name = "maxPtgen") 
+    axis_genMaxAbsEta = hist.axis.Regular(15, 0, 3, underflow=False, name="maxAbsEtagen")
+    axis_LHEScale = hist.axis.Regular(10, 0, 100, name="LHEScale")
+
+    df_all = df
+
+    df_all = theory_tools.define_prefsr_vars(df_all)
+    results.append(df_all.HistoBoost("gen_massVgen_maxPtgen", [axis_genMV, axis_genMaxPt], ["massVgen", "maxPtgen","weight"], storage=hist.storage.Weight()))
+
+    df_all = theory_tools.define_postfsr_vars(df_all, mode="z")
+    df_all = df_all.Define("postfsr_maxPt", "postfsrLep_pt > postfsrOtherLep_pt ? postfsrLep_pt : postfsrOtherLep_pt")
+    results.append(df_all.HistoBoost("gen_massVpost_maxPtpost", [axis_genMV, axis_genMaxPt], ["postfsrMV", "postfsr_maxPt","weight"], storage=hist.storage.Weight()))
+
+    df_all = theory_tools.define_lhe_vars(df_all)
+    results.append(df_all.HistoBoost("gen_massVlhe_maxPtlhe", [axis_genMV, axis_genMaxPt, axis_genMaxAbsEta, axis_LHEScale], ["massVlhe", "maxPtlhe", "maxAbsEtalhe","LHE_Scale", "weight"], storage=hist.storage.Weight()))
+
+
     axes = nominal_axes
     cols = nominal_cols
 
@@ -1804,6 +1823,93 @@ def build_graph(df, dataset):
         syst_tools.add_QCDbkg_jetPt_hist(
             results, df, axes, cols, jet_pt=30, storage_type=storage_type
         )
+
+
+    df = df.Filter("goodMuons_pt0 > 26 && goodMuons_pt0 < 56")
+    df = df.Filter("abs(goodMuons_eta0) < 2.4")
+
+    # results.append(df.HistoBoost("nominal_massVgen_ptVgen", [axis_genMV, axis_genPtV, *axes_abcd], ["massVgen", "ptVgen", "transverseMass", "goodMuons_relIso0","nominal_weight"], storage=hist.storage.Weight()))
+    
+    # preFSR
+    df = theory_tools.define_prefsr_vars(df)
+    results.append(df.HistoBoost("nominal_massVgen_maxPtgen", [axis_genMV, axis_genMaxPt, *axes_abcd], ["massVgen", "maxPtgen", "transverseMass", "goodMuons_relIso0","nominal_weight"], storage=hist.storage.Weight()))
+
+    # post FSR
+    df = df.Define(
+        "postfsr_Lep",
+        "postfsrLeptons && (GenPart_pdgId==11 || GenPart_pdgId==13)",
+    )
+    df = df.Define(
+        "postfsr_AntiLep",
+        "postfsrLeptons && (GenPart_pdgId==-11 || GenPart_pdgId==-13)",
+    )
+
+    df = df.Define(
+        "postfsr_Lep_idx", "ROOT::VecOps::ArgMax(GenPart_pt[postfsr_Lep])"
+    )
+    df = df.Define(
+        "postfsr_AntiLep_idx", "ROOT::VecOps::ArgMax(GenPart_pt[postfsr_AntiLep])"
+    )
+
+    df = df.Define(
+        "postfsr_Lep_pt",
+        "isEvenEvent ? static_cast<double>(GenPart_pt[postfsr_Lep][postfsr_Lep_idx]) : static_cast<double>(GenPart_pt[postfsr_AntiLep][postfsr_AntiLep_idx])",
+    )
+    df = df.Define(
+        "postfsr_Lep_eta",
+        "isEvenEvent ? GenPart_eta[postfsr_Lep][postfsr_Lep_idx] : GenPart_eta[postfsr_AntiLep][postfsr_AntiLep_idx]",
+    )
+    df = df.Define(
+        "postfsr_Lep_phi",
+        "isEvenEvent ? GenPart_phi[postfsr_Lep][postfsr_Lep_idx] : GenPart_phi[postfsr_AntiLep][postfsr_AntiLep_idx]",
+    )
+    df = df.Define(
+        "postfsr_Lep_mass",
+        "isEvenEvent ? wrem::get_pdgid_mass(GenPart_pdgId[postfsr_Lep][postfsr_Lep_idx]) : wrem::get_pdgid_mass(GenPart_pdgId[postfsr_AntiLep][postfsr_AntiLep_idx])",
+    )
+    df = df.Define("postfsrLep_charge", "isEvenEvent ? 1 : -1")
+
+    df = df.Define(
+        "postfsrOther_Lep_pt",
+        "isEvenEvent ? GenPart_pt[postfsr_AntiLep][postfsr_AntiLep_idx] : GenPart_pt[postfsr_Lep][postfsr_Lep_idx]",
+    )
+    df = df.Define(
+        "postfsrOther_Lep_eta",
+        "isEvenEvent ? GenPart_eta[postfsr_AntiLep][postfsr_AntiLep_idx] : GenPart_eta[postfsr_Lep][postfsr_Lep_idx]",
+    )
+    df = df.Define(
+        "postfsrOther_Lep_phi",
+        "isEvenEvent ? GenPart_phi[postfsr_AntiLep][postfsr_AntiLep_idx] : GenPart_phi[postfsr_Lep][postfsr_Lep_idx]",
+    )
+    df = df.Define(
+        "postfsrOther_Lep_mass",
+        "isEvenEvent ? wrem::get_pdgid_mass(GenPart_pdgId[postfsr_Lep][postfsr_Lep_idx]) : wrem::get_pdgid_mass(GenPart_pdgId[postfsr_AntiLep][postfsr_AntiLep_idx])",
+    )
+
+    df = df.Define(
+        "postfsrLep_mom4",
+        "ROOT::Math::PtEtaPhiMVector(postfsr_Lep_pt, postfsr_Lep_eta, postfsr_Lep_phi, postfsr_Lep_mass)",
+    )
+    df = df.Define(
+        "postfsrAntiLep_mom4",
+        "ROOT::Math::PtEtaPhiMVector(postfsrOther_Lep_pt, postfsrOther_Lep_eta, postfsrOther_Lep_phi, postfsrOther_Lep_mass)",
+    )
+
+    df = df.Define("postfsrGenV_mom4", "postfsrLep_mom4 + postfsrAntiLep_mom4")
+    df = df.Define("postfsrMV", "postfsrGenV_mom4.mass()")
+    df = df.Define("postfsrYV", "postfsrGenV_mom4.Rapidity()")
+    df = df.Define("postfsrabsYV", "std::fabs(postfsrYV)")
+    df = df.Define("postfsrPTV", "postfsrGenV_mom4.pt()")
+
+    df = df.Define("postfsr_maxPt", "postfsr_Lep_pt > postfsrOther_Lep_pt ? postfsr_Lep_pt : postfsrOther_Lep_pt")
+    results.append(df.HistoBoost("nominal_massVpost_maxPtpost", [axis_genMV, axis_genMaxPt, *axes_abcd], ["postfsrMV", "postfsr_maxPt", "transverseMass", "goodMuons_relIso0","nominal_weight"], storage=hist.storage.Weight()))
+
+    if isZveto:
+        # LHE
+        # df = df.Define("maxPtlhe_2", "wrem::max_pt(LHEPart_pt[lheLep_idx], LHEPart_pt[lheAntiLep_idx], ptOthergen, ptgen, postfsrOther_Lep_pt, postfsr_Lep_pt, event)")
+
+        df = theory_tools.define_lhe_vars(df)
+        results.append(df.HistoBoost("nominal_massVlhe_maxPtlhe", [axis_genMV, axis_genMaxPt, axis_genMaxAbsEta, axis_LHEScale], ["massVlhe", "maxPtlhe", "maxAbsEtalhe", "LHE_Scale", "nominal_weight"], storage=hist.storage.Weight()))
 
     if isQCDMC:
         unweighted = df.HistoBoost("unweighted", axes, cols)
