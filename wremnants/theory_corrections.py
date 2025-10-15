@@ -526,7 +526,8 @@ def make_theory_helpers(
                 make_pdfs_uncertanties_helper_by_helicity(
                     proc=proc,
                     pdfs=[theory_tools.pdfMap[pdf]["name"] for pdf in args.pdfs],
-                    filename=f"{common.data_dir}/angularCoefficients/w_z_gen_dists_maxFiles_m1_pdfsByHelicity.hdf5",
+                    # filename=f"{common.data_dir}/angularCoefficients/w_z_gen_dists_maxFiles_m1_pdfsByHelicity.hdf5",
+                    filename="/ceph/submit/data/group/cms/store/user/lavezzo/alphaS//251008_gen_pdfsByHelicity/w_z_gen_dists_maxFiles_m1_pdfsByHelicity.hdf5"
                 )
             )
         if "alphaS" in corrs:
@@ -543,7 +544,8 @@ def make_theory_helpers(
                 make_pdf_weight_helper_by_helicity(
                     proc=proc,
                     pdf=theory_tools.pdfMap[args.pdfs[0]]["name"],
-                    filename=f"{common.data_dir}/angularCoefficients/w_z_gen_dists_maxFiles_m1_pdfsByHelicity.hdf5",
+                    # filename=f"{common.data_dir}/angularCoefficients/w_z_gen_dists_maxFiles_m1_pdfsByHelicity.hdf5",
+                    filename="/ceph/submit/data/group/cms/store/user/lavezzo/alphaS//251008_gen_pdfsByHelicity/w_z_gen_dists_maxFiles_m1_pdfsByHelicity.hdf5"
                 )
             )
 
