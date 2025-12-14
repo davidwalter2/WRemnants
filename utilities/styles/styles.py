@@ -56,6 +56,8 @@ process_colors = {
     "WtoNMu_10": "#2BC74D",
     "WtoNMu_50": "#00FF80",
     "BSM": "#409C3D",
+    "GGToMuMuMass5to50PostVFP": "blue",
+    "GGToLLMass5to50PostVFP": "red",
 }
 
 process_supergroups = {
@@ -119,6 +121,8 @@ process_labels = {
     "WtoNMu_5": r"W$^{\pm}\to\mathrm{N}\mu (5GeV)$",
     "WtoNMu_10": r"W$^{\pm}\to\mathrm{N}\mu (10GeV)$",
     "WtoNMu_50": r"W$^{\pm}\to\mathrm{N}\mu (50GeV)$",
+    "GGToMuMuMass5to50PostVFP": r"$\gamma\gamma \to \mu\mu$",
+    "GGToLLMass5to50PostVFP": r"$\gamma\gamma \to \ell\ell$",
 }
 
 axis_labels = {
