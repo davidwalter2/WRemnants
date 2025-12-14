@@ -519,6 +519,8 @@ for h in args.hists:
     else:
         binwnorm = None
         ylabel = r"$Events\,/\,bin$"
+    if args.density:
+        ylabel = "Frequency"
 
     if args.rlabel is None:
         if args.noData:
