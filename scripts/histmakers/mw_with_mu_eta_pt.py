@@ -726,6 +726,21 @@ def build_graph(df, dataset):
 
     weightsum = df.SumAndCount("weight")
 
+    df = theory_tools.define_prefsr_vars(df)
+
+    # only decay to two muons
+    df = df.Filter("std::abs(GenPart_pdgId[prefsrLeps[0]])==13 && std::abs(GenPart_pdgId[prefsrLeps[1]])==13")
+
+    df = theory_tools.define_postfsr_vars(df, "z")
+    # df = df.Filter("Sum(postfsrMuons) >= 2")
+
+    df = df.Define("filterMuons", "GenPart_status == 1 && (GenPart_pdgId == 13 || GenPart_pdgId == -13) && GenPart_eta > -2.6 && GenPart_eta < 2.6")
+
+    df = df.Define("filterMuons_maxPt_idx", "ROOT::VecOps::ArgMax(GenPart_pt[filterMuons])")
+    df = df.Define("filterMuons_maxPt", "GenPart_pt[filterMuons][filterMuons_maxPt_idx]")
+
+    df_all = df
+
     axes = nominal_axes
     cols = nominal_cols
 
@@ -1065,7 +1080,7 @@ def build_graph(df, dataset):
     ########################################################################
     # gen match to bare muons to select only prompt muons from MC processes, but also including tau decays (defined here because needed for veto SF)
     if not dataset.is_data and not isQCDMC and not args.noGenMatchMC:
-        df = theory_tools.define_postfsr_vars(df)
+        # df = theory_tools.define_postfsr_vars(df)
         df = df.Filter(
             "wrem::hasMatchDR2(goodMuons_eta0,goodMuons_phi0,GenPart_eta[postfsrMuons],GenPart_phi[postfsrMuons],0.09)"
         )
@@ -1884,6 +1899,39 @@ def build_graph(df, dataset):
     if isQCDMC:
         unweighted = df.HistoBoost("unweighted", axes, cols)
         results.append(unweighted)
+
+
+
+    df = df.Filter("goodMuons_pt0 > 26 && goodMuons_pt0 < 56")
+    df = df.Filter("abs(goodMuons_eta0) < 2.4")
+
+    axis_genMV = hist.axis.Regular(60, 0, 60, name = "massVgen", underflow=False)
+    axis_genPtV = hist.axis.Variable(common.ptV_binning, underflow=False, name = "ptVgen") 
+    axis_genMaxPt = hist.axis.Regular(30, 0, 30, name = "maxPtgen") 
+    axis_genMaxAbsEta = hist.axis.Regular(30, 0, 3.0, name = "maxAbsEtagen") 
+
+    # results.append(df.HistoBoost("nominal_massVgen", [axis_genMV, *axes_abcd], ["massVgen", "transverseMass", "goodMuons_relIso0","nominal_weight"], storage=hist.storage.Weight()))
+    # results.append(df.HistoBoost("nominal_massVgen_ptVgen", [axis_genMV, axis_genPtV, *axes_abcd], ["massVgen", "ptVgen", "transverseMass", "goodMuons_relIso0","nominal_weight"], storage=hist.storage.Weight()))
+    
+    # preFSR
+    df = theory_tools.define_prefsr_vars(df)
+    results.append(df.HistoBoost("nominal_massVgen_maxPtgen", [axis_genMV, axis_genMaxPt, *axes_abcd], ["massVgen", "maxPtgen", "transverseMass", "goodMuons_relIso0","nominal_weight"], storage=hist.storage.Weight()))
+    
+    # df_all = theory_tools.define_prefsr_vars(df_all)
+    results.append(df_all.HistoBoost("gen_massVgen_maxPtgen", [axis_genMV, axis_genMaxPt], ["massVgen", "maxPtgen","weight"], storage=hist.storage.Weight()))
+
+
+    # results.append(df.HistoBoost("nominal_maxPtgen", [axis_genMaxPt], ["maxPtgen", "nominal_weight"], storage=hist.storage.Weight()))
+    results.append(df.HistoBoost("nominal_maxAbsEtagen", [axis_genMaxAbsEta], ["maxAbsEtagen", "nominal_weight"], storage=hist.storage.Weight()))
+
+    results.append(df.HistoBoost("nominal_maxPtgen", [axis_genMaxPt], ["filterMuons_maxPt","weight"], storage=hist.storage.Weight()))
+
+    results.append(df_all.HistoBoost("gen_maxPtgen", [axis_genMaxPt], ["maxPtgen","weight"], storage=hist.storage.Weight()))
+    results.append(df_all.HistoBoost("gen_maxAbsEtagen", [axis_genMaxAbsEta], ["maxAbsEtagen","weight"], storage=hist.storage.Weight()))
+    results.append(df_all.HistoBoost("gen_minAbsEtagen", [axis_genMaxAbsEta], ["minAbsEtagen","weight"], storage=hist.storage.Weight()))
+
+    results.append(df_all.HistoBoost("postFSR_maxPtgen", [axis_genMaxPt], ["filterMuons_maxPt","weight"], storage=hist.storage.Weight()))
+    # results.append(df_all.HistoBoost("postFSR_minAbsEtagen", [axis_genMaxAbsEta], ["filterMuons_minEta","weight"], storage=hist.storage.Weight()))
 
     nominal_withUt = df.HistoBoost(
         "nominal_withUt",
