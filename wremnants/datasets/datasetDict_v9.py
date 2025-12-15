@@ -191,7 +191,7 @@ dataDictV9 = {
         "filepaths": [
             "{BASE_PATH}/GGToLL_M-5To50_TuneCP5_13TeV-pythia8/NanoV9MCPostVFP_{NANO_PROD_TAG}",
         ],
-        "xsec": 9.448e02,
+        "xsec": 942.6,
         "group": "PhotonInduced",
     },
     "GGToMuMuMass5to50PostVFP": {
