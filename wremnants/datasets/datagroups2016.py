@@ -22,8 +22,16 @@ def make_datagroups_2016(
         members=dg.get_members_from_results(startswith=["Ztautau"]),
     )
     dg.addGroup(
-        "PhotonInduced",
+        "GG",
         members=dg.get_members_from_results(startswith=["GG", "QG"]),
+    )
+    dg.addGroup(
+        "GGToMuMuMass5to50PostVFP",
+        members=dg.get_members_from_results(startswith=["GGToMuMuMass5to50", ]),
+    )
+    dg.addGroup(
+        "GGToLLMass5to50PostVFP",
+        members=dg.get_members_from_results(startswith=["GGToLLMass5to50", ]),
     )
 
     if pseudodata_pdfset and dg.combine:

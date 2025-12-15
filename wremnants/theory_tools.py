@@ -550,6 +550,10 @@ def define_prefsr_vars(df):
         "mTVgen", "wrem::mt_2(genl.pt(), genl.phi(), genlanti.pt(), genlanti.phi())"
     )
 
+    df = df.Define("maxPtgen", "ptgen > ptOthergen? ptgen : ptOthergen")
+    df = df.Define("maxAbsEtagen", "absetagen > absetaOthergen? absetagen : absetaOthergen")
+    df = df.Define("minAbsEtagen", "absetagen > absetaOthergen? absetaOthergen : absetagen")
+
     return df
 
 
@@ -739,6 +743,9 @@ def define_postfsr_vars(df, mode=None):
             df = df.DefinePerSample("postfsrChargeV", "0")
         else:
             df = df.Define("postfsrChargeV", "postfsrLep_charge")
+
+    df = df.Define("postFSR_maxPtgen", "postfsrLep_pt > postfsrOtherLep_pt ? postfsrLep_pt : postfsrOtherLep_pt")
+    df = df.Define("postFSR_minAbsEtagen", "std::fabs(postfsrLep_eta) < std::fabs(postfsrOtherLep_eta) ? std::fabs(postfsrLep_eta) : std::fabs(postfsrOtherLep_eta)")
 
     return df
 
