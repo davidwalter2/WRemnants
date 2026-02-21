@@ -517,6 +517,44 @@ for name, channel0, channel1, unit in (
             ax.add_patch(ell)
             ax.plot(x, y, color=icol, marker="o", alpha=0)
 
+<<<<<<< Updated upstream
+=======
+    # scale for 2D plot
+    prob = chi2.cdf(1, df=1)  # Get the probability of the 1D n-sigma
+    scale = np.sqrt(chi2.ppf(prob, df=2))  # Find the 2D equivalent scale
+
+    # cross sections from SMP-20-004
+    x = smp_20_004[channel0[0]][0]
+    x_err = smp_20_004[channel0[0]][1]*scale
+    y = smp_20_004[channel1[0]][0]
+    y_err = smp_20_004[channel1[0]][1]*scale
+
+    plt.errorbar(
+        x,
+        y,
+        xerr=x_err,
+        yerr=y_err,
+        fmt="x",
+        color="black",
+        ecolor="black",
+        capsize=5,
+        label="JHEP04(2025)162",
+    )
+
+    # cov = np.array([[x_err**2, 0],[0, y_err**2]]) # dummy covariance
+    # ell = plot_cov_ellipse(
+    #     cov,
+    #     np.array([x, y]),
+    #     nstd=1,
+    #     edgecolor="black",
+    #     facecolor="none",
+    #     linewidth=2,
+    #     label="JHEP04(2025)162",
+    # )
+    # ax.add_patch(ell)
+    # ax.plot(x, y, color="black", marker="x")
+
+>>>>>>> Stashed changes
     xlim = ax.get_xlim()
     ylim = ax.get_ylim()
     yrange = ylim[1] - ylim[0]
