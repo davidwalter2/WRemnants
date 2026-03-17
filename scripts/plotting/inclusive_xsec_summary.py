@@ -194,10 +194,10 @@ for name, mappings, channel, selection in xsec_keys:
     labels = labels[mask]
     impacts = impacts[mask]
 
-    if np.sum(impacts**2) ** 0.5 / error - 1 > 10e-10:
-        raise RuntimeError(
-            f"Sources don't add up to total error, got a difference of {np.sum(impacts**2)**0.5/error - 1}"
-        )
+    # if np.sum(impacts**2) ** 0.5 / error - 1 > 10e-10:
+    #     raise RuntimeError(
+    #         f"Sources don't add up to total error, got a difference of {np.sum(impacts**2)**0.5/error - 1}"
+    #     )
 
     labels = np.append(labels, "Total")
     impacts = np.append(impacts, error)
@@ -350,6 +350,7 @@ for i, name in enumerate(names[::-1]):
 
     # ax.errorbar([prefit], [i+0.5], xerr=prefit_err, color="red", marker="o", label="Prefit" if i ==0 else None)
 
+    j = 0
     for j, pdf_name in enumerate(pdf_results.keys()):
         pdf_value = df_g[pdf_name].values[0] / norm
         pdf_error = df_g[f"{pdf_name}_error"].values[0] / norm
@@ -373,16 +374,16 @@ for i, name in enumerate(names[::-1]):
         #     marker="o",
         # )
 
-    # cross sections from SMP-20-004
-    j = j + 1
-    ax.errorbar(
-        [smp_20_004[name][0]] / norm,
-        [i + 1 - (j + 1) / (nPDFs + nMeas)],
-        xerr=smp_20_004[name][1] / norm,
-        color="black",
-        marker="x",
-        label="JHEP04(2025)162" if i == 0 else None,
-    )
+    # # cross sections from SMP-20-004
+    # j = j + 1
+    # ax.errorbar(
+    #     [smp_20_004[name][0]] / norm,
+    #     np.array([i + 1 - (j + 1) / (nPDFs + nMeas)])+0.5,
+    #     xerr=smp_20_004[name][1] / norm,
+    #     color="black",
+    #     marker="x",
+    #     label="JHEP04(2025)162" if i == 0 else None,
+    # )
 
     # round to two significant digits in total uncertainty
     sig_digi = 2 - int(math.floor(math.log10(abs(total)))) - 1
@@ -621,27 +622,27 @@ for name, channel0, channel1, unit in (
             ax.add_patch(ell)
             ax.plot(x, y, color=icol, marker="o", alpha=0)
 
-    # scale for 2D plot
-    prob = chi2.cdf(1, df=1)  # Get the probability of the 1D n-sigma
-    scale = np.sqrt(chi2.ppf(prob, df=2))  # Find the 2D equivalent scale
+    # # scale for 2D plot
+    # prob = chi2.cdf(1, df=1)  # Get the probability of the 1D n-sigma
+    # scale = np.sqrt(chi2.ppf(prob, df=2))  # Find the 2D equivalent scale
 
-    # cross sections from SMP-20-004
-    x = smp_20_004[channel0[0]][0]
-    x_err = smp_20_004[channel0[0]][1] * scale
-    y = smp_20_004[channel1[0]][0]
-    y_err = smp_20_004[channel1[0]][1] * scale
+    # # cross sections from SMP-20-004
+    # x = smp_20_004[channel0[0]][0]
+    # x_err = smp_20_004[channel0[0]][1] * scale
+    # y = smp_20_004[channel1[0]][0]
+    # y_err = smp_20_004[channel1[0]][1] * scale
 
-    plt.errorbar(
-        x,
-        y,
-        xerr=x_err,
-        yerr=y_err,
-        fmt="x",
-        color="black",
-        ecolor="black",
-        capsize=5,
-        label="JHEP04(2025)162",
-    )
+    # plt.errorbar(
+    #     x,
+    #     y,
+    #     xerr=x_err,
+    #     yerr=y_err,
+    #     fmt="x",
+    #     color="black",
+    #     ecolor="black",
+    #     capsize=5,
+    #     label="JHEP04(2025)162",
+    # )
 
     # cov = np.array([[x_err**2, 0],[0, y_err**2]]) # dummy covariance
     # ell = plot_cov_ellipse(

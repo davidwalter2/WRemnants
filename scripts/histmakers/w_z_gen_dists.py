@@ -171,7 +171,13 @@ axis_chargel_gen = hist.axis.Regular(
 
 # axis_massWgen = hist.axis.Variable([4.0, 13000.0], name="massVgen")
 axis_massWgen = hist.axis.Variable([0, 75, 80, 85, 120.0, 13000], name="massVgen")
-axis_massZgen = hist.axis.Variable([60.0, 120.0, 13000], name="massVgen")
+# axis_massZgen = hist.axis.Variable([60.0, 120.0, 13000], name="massVgen")
+
+z_m_min = 0
+z_m_max = 120
+
+axis_massZgen =hist.axis.Regular(480, z_m_min, z_m_max, name="mass",flow=False)
+
 
 theory_corrs = [*args.theoryCorr, *args.ewTheoryCorr]
 procsWithTheoryCorr = [d.name for d in datasets if d.name in samples.vprocs]
@@ -318,6 +324,13 @@ def build_graph(df, dataset):
         col_rapidity,
         "ptqVgen" if args.ptqVgen else "ptVgen",
         "chargeVgen",
+    ]
+
+    nominal_cols_postfsr = [
+        "postfsrMV",
+        "postfsrabsYV",
+        "postfsrPTV",
+        "postfsrChargeV",
     ]
 
     if args.addCharmAxis:
@@ -920,6 +933,16 @@ def build_graph(df, dataset):
         "nominal_gen",
         nominal_axes,
         [*nominal_cols, "nominal_weight"],
+        storage=hist.storage.Weight(),
+    )
+    results.append(nominal_gen)
+
+    df = generator_level_definitions.define_postfsr_vars(df, mode="z")
+
+    nominal_gen = df.HistoBoost(
+        "nominal_postfsr",
+        nominal_axes,
+        [*nominal_cols_postfsr, "nominal_weight"],
         storage=hist.storage.Weight(),
     )
     results.append(nominal_gen)
