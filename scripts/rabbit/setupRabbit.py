@@ -990,6 +990,11 @@ def make_parser(parser=None, argv=None):
         action="store_true",
         help="Use the Breit-Wigner mass wights for mW.",
     )
+    parser.add_argument(
+        "--QCDUncByMiNNLO",
+        action="store_true",
+        help="Only apply PDF and scale variations as they come from MiNNLO",
+    )
     parser = make_subparsers(parser, argv=argv)
 
     return parser
@@ -1730,7 +1735,7 @@ def setup(
             passToFakes=passSystToFakes,
         )
 
-    if wmass and ("wwidth" in args.noi or (not stat_only and not args.noTheoryUnc)):
+    if wmass and ("wwidth" in args.noi or (not stat_only and not args.noTheoryUnc and not args.QCDUncByMiNNLO)):
         width_info = dict(
             name="WidthW0p6MeV",
             processes=signal_samples_forMass,
@@ -1769,7 +1774,7 @@ def setup(
                 **width_info,
             )
 
-    if "sin2thetaW" in args.noi or (not stat_only and not args.noTheoryUnc):
+    if "sin2thetaW" in args.noi or (not stat_only and not args.noTheoryUnc and not args.QCDUncByMiNNLO):
         datagroups.addSystematic(
             "sin2thetaWeightZ",
             name=f"Sin2thetaZ0p00003",
@@ -1824,13 +1829,29 @@ def setup(
         theory_helper.add_pdf_alphas_variation(
             noi="alphaS" in args.noi,
         )
+        if args.QCDUncByMiNNLO:
+            theory_helper.add_pdf_uncertainty(
+                operation=theory_helper.pdf_operation,
+                scale=args.scalePdf,
+            )
+            theory_helper.add_minnlo_scale_uncertainty(
+                "signal_samples_inctau",
+                extra_name="inclusive",
+                rebin_pt=[binning.ptV_binning[0], binning.ptV_binning[-1]],
+                helicities_to_exclude=None,
+                scale=1.0,
+                use_hel_hist=False,
+                symmetrize="quadratic",
+            )
+            
+            theory_helper.add_quark_mass_vars()
 
-        if not stat_only and not args.noTheoryUnc:
+        elif not stat_only and not args.noTheoryUnc:
             theory_helper.add_all_theory_unc(
                 helicity_fit_unc=args.helicityFitTheoryUnc,
             )
 
-    if stat_only:
+    if stat_only or args.QCDUncByMiNNLO:
         # print a card with only mass weights
         logger.info(
             "Using option --doStatOnly: the card was created with only mass nuisance parameter"

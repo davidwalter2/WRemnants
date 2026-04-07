@@ -289,30 +289,67 @@ class TheoryHelper(object):
                         symmetrize=self.theory_symmetrize,
                     )
 
-    def add_minnlo_scale_uncertainty(
+    def _add_minnlo_scale_uncertainty(
         self,
         sample_group,
         extra_name="",
-        use_hel_hist=True,
-        rebin_pt=None,
-        helicities_to_exclude=None,
-        pt_min=None,
         scale=1.0,
         symmetrize="quadratic",
     ):
-        if not sample_group or sample_group not in self.datagroups.procGroups:
-            logger.warning(
-                f"Skipping QCD scale syst '{self.minnlo_unc}' for group '{sample_group}.' No process to apply it to"
-            )
-            return
+        scale_hist = "qcdScale"
 
-        helicity = "Helicity" in self.minnlo_unc
+        group_name = f"QCDscale{self.sample_label(sample_group)}"
+        base_name = f"{group_name}{extra_name}"
+
+        # vary muR or muF one at a time
+        for var, other in [["muRfact", "muFfact"], ["muFfact", "muRfact"]]:
+
+            group_name += f"MiNNLO"
+            self.datagroups.addSystematic(
+                scale_hist,
+                preOp=lambda h: h[{other: 1}],
+                symmetrize=symmetrize,
+                processes=[sample_group],
+                groups=[
+                    group_name,
+                    "QCDscale",
+                    "angularCoeffs",
+                    "theory",
+                    "theory_qcd",
+                ],
+                splitGroup={},
+                systAxes=[var],
+                systNameReplace=[[f"{var}0p5", f"{var}Down"], [f"{var}2", f"{var}Up"]],
+                skipEntries=[{var: 1}],
+                baseName=base_name + "_",
+                formatWithValue=["center"],
+                passToFakes=self.propagate_to_fakes,
+                scale=scale,
+                name=base_name,  # Needed to allow it to be called multiple times
+            )
+
+
+    def _add_minnlo_scale_by_helicity_uncertainty(
+        self,
+        sample_group,
+        extra_name="",
+        rebin_pt=None,
+        pt_min=None,
+        helicities_to_exclude=None,
+        scale=1.0,
+        symmetrize="quadratic",
+    ):
+
         pt_binned = "Pt" in self.minnlo_unc
-        scale_hist = (
-            "qcdScale" if not (helicity or use_hel_hist) else "qcdScaleByHelicity"
-        )
-        if "helicity" in scale_hist.lower():
-            use_hel_hist = True
+
+        scale_hist = "qcdScaleByHelicity"
+        syst_axes = ["vars"]
+        syst_ax_labels = ["var"]
+
+        skip_entries = {
+            "vars": "nominal",          # skip nominal
+            "vars": "pythia_shower_kt"  # skip pythia shower and kt variations since they are handled elsewhere
+            }
 
         # All possible syst_axes
         # TODO: Move the axes to common and refer to axis_chargeVgen etc by their name attribute, not just
@@ -320,22 +357,12 @@ class TheoryHelper(object):
         obs = self.datagroups.fit_axes
         pt_ax = "ptVgen" if "ptVgen" not in obs else "ptVgenAlt"
 
-        syst_axes = [pt_ax, "vars"]
-        syst_ax_labels = ["PtV", "var"]
+        syst_axes = [pt_ax, *syst_axes]
+        syst_ax_labels = ["PtV", *syst_ax_labels]
         format_with_values = ["edges", "center"]
 
         group_name = f"QCDscale{self.sample_label(sample_group)}"
         base_name = f"{group_name}{extra_name}"
-
-        skip_entries = []
-        preop_map = {}
-
-        # skip nominal
-        skip_entries.append({"vars": "nominal"})
-
-        # skip pythia shower and kt variations since they are handled elsewhere
-        skip_entries.append({"vars": "pythia_shower_kt"})
-
         if helicities_to_exclude:
             for helicity in helicities_to_exclude:
                 skip_entries.append({"vars": f"helicity_{helicity}_Down"})
@@ -346,9 +373,6 @@ class TheoryHelper(object):
         expanded_samples = self.datagroups.getProcGroupNames([sample_group])
         logger.debug(f"using {scale_hist} histogram for QCD scale systematics")
         logger.debug(f"expanded_samples: {expanded_samples}")
-
-        preop_map = {}
-        preop_args = {}
 
         if pt_binned:
             signal_samples = self.datagroups.procGroups["signal_samples"]
@@ -393,6 +417,9 @@ class TheoryHelper(object):
             preop_args["rebin_edges"] = [binning]
             if pt_ax == "ptVgenAlt":
                 preop_args["gen_obs"] = ["ptVgen"]
+        else:
+            preop_map = {}
+            preop_args = {}
 
         # Skip MiNNLO unc.
         if self.resumUnc and not (pt_binned or helicity):
@@ -425,6 +452,30 @@ class TheoryHelper(object):
                 scale=scale,
                 name=base_name,  # Needed to allow it to be called multiple times
             )
+
+
+    def add_minnlo_scale_uncertainty(
+        self,
+        sample_group,
+        extra_name="",
+        use_hel_hist=True,
+        rebin_pt=None,
+        helicities_to_exclude=None,
+        pt_min=None,
+        scale=1.0,
+        symmetrize="quadratic",
+    ):
+        if not sample_group or sample_group not in self.datagroups.procGroups:
+            logger.warning(
+                f"Skipping QCD scale syst '{self.minnlo_unc}' for group '{sample_group}.' No process to apply it to"
+            )
+            return
+
+        if "Helicity" in self.minnlo_unc or use_hel_hist:
+            self._add_minnlo_scale_by_helicity_uncertainty(sample_group, extra_name, rebin_pt, pt_min, helicities_to_exclude, scale, symmetrize)
+        else:
+            self._add_minnlo_scale_uncertainty(sample_group, extra_name, scale, symmetrize)
+
 
     def add_helicity_shower_kt_uncertainty(self):
         # select the proper variation and project over gen pt unless it is one of the fit variables
