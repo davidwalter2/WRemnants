@@ -115,8 +115,8 @@ def dump_smoothing_params(
 
     Flat ABCD index ordering for the 5 regions with signal_region=False
     (FakeSelector1DExtendedABCD, with flow=True, after y-axis flip so tight iso is last):
-        0=Bx (low mt, pass iso), 1=Ax (low mt, fail iso),
-        2=B  (mid mt, pass iso), 3=A  (mid mt, fail iso),
+        0=Ax (low mt, fail iso), 1=Bx (low mt, pass iso),
+        2=A  (mid mt, fail iso), 3=B  (mid mt, pass iso),
                                  4=C  (signal mt, fail iso)  ← application region, rabbit's free parameter
     Note: signal_region=False drops flat index 5 = D (signal mt, pass iso = signal
     region), which is rabbit's predicted region.
@@ -126,11 +126,11 @@ def dump_smoothing_params(
         histsel "signal region"      (signal mt + pass iso) = D_model (predicted)
 
     Mapping to model order [A=0, B=1, C=2, Ax=3, Bx=4]:
-        model_A  ← sideband flat 3
-        model_B  ← sideband flat 2
+        model_A  ← sideband flat 2
+        model_B  ← sideband flat 3
         model_C  ← sideband flat 4
-        model_Ax ← sideband flat 1
-        model_Bx ← sideband flat 0
+        model_Ax ← sideband flat 0
+        model_Bx ← sideband flat 1
     """
     g = datagroups.fakeName
     # Build the combined fake histogram (data - prompt MC) the same way the normal
@@ -140,7 +140,7 @@ def dump_smoothing_params(
     )
     h_fakes = datagroups.groups[g].hists["_dump_tmp"]
 
-    # Single call with signal_region=False: returns 5 regions [Bx=0, Ax=1, B=2, A=3, C=4]
+    # Single call with signal_region=False: returns 5 regions [Ax=0, Bx=1, A=2, B=3, C=4]
     # The dropped 6th flat element (D = signal mt + pass iso) is the predicted region.
     fakeselector.calculate_fullABCD_smoothed(h_fakes, signal_region=False)
     if not hasattr(fakeselector, "_params_before_reduce"):
@@ -148,7 +148,7 @@ def dump_smoothing_params(
             "dump_smoothing_params: _params_before_reduce not found on fakeselector. "
             "Ensure fakeSmoothingMode='full' is used."
         )
-    # Shape: (*outer_dims, 5, order+1) — indices [Bx=0, Ax=1, B=2, A=3, C=4]
+    # Shape: (*outer_dims, 5, order+1) — indices [Ax=0, Bx=1, A=2, B=3, C=4]
     params_5d = fakeselector._params_before_reduce.copy()
 
     reg = fakeselector.spectrum_regressor
@@ -160,14 +160,14 @@ def dump_smoothing_params(
     params_5d_flat = params_5d.reshape(n_outer_flat, 5, order + 1)
 
     # Assemble the 5 model regions in model order [A, B, C, Ax, Bx]
-    # A ← flat 3, B ← flat 2, C ← flat 4, Ax ← flat 1, Bx ← flat 0
+    # A ← flat 2, B ← flat 3, C ← flat 4, Ax ← flat 0, Bx ← flat 1
     params_model = np.stack(
         [
-            params_5d_flat[:, 2, :],  # B  (mid mt, pass iso)
-            params_5d_flat[:, 3, :],  # A  (mid mt, fail iso)
+            params_5d_flat[:, 2, :],  # A  (mid mt, fail iso)
+            params_5d_flat[:, 3, :],  # B  (mid mt, pass iso)
             params_5d_flat[:, 4, :],  # C  (signal mt, fail iso) = application region
-            params_5d_flat[:, 0, :],  # Bx (low mt, pass iso)
-            params_5d_flat[:, 1, :],  # Ax (low mt, fail iso)
+            params_5d_flat[:, 0, :],  # Ax (low mt, fail iso)
+            params_5d_flat[:, 1, :],  # Bx (low mt, pass iso)
         ],
         axis=1,
     )  # (n_outer, 5, order+1)
