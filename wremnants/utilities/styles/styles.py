@@ -87,7 +87,7 @@ process_supergroups = {
         "Wmunu": ["Wmunu"],
         "Wtaunu": ["Wtaunu"],
         "Z": ["Ztautau", "Zmumu", "DYlowMass"],
-        "Fake": ["Fake"],
+        "Fake": ["Fake", "QCD"],
         "Rare": ["PhotonInduced", "Top", "Diboson"],
     },
     "w_mass_ext": {
