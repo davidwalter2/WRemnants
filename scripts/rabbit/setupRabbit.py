@@ -1410,6 +1410,7 @@ def setup(
 
     passSystToFakes = (
         wmass
+        and args.fakeEstimation not in ["none"]
         and not (datagroups.xnorm or args.skipSignalSystOnFakes)
         and datagroups.fakeName != "QCD"
         and (excludeGroup != None and datagroups.fakeName not in excludeGroup)
@@ -2031,17 +2032,17 @@ def setup(
             # each region's T_0 and carries no information.
             if "fakenorm" in args.decorrSystByVar and decorr_syst_var in fitvar:
                 datagroups.addSystematic(
-                    name="FakeParam0",
+                    name=f"{datagroups.fakeName}Param0",
                     processes=[datagroups.fakeName],
                     groups=[
-                        "FakeParam0",
+                        f"{datagroups.fakeName}Param0",
                         "Fake",
                         "experiment",
                         "expNoLumi",
                         "expNoCalib",
                     ],
                     passToFakes=False,
-                    baseName="FakeParam0_",
+                    baseName=f"{datagroups.fakeName}Param0_",
                     systAxes=[f"{decorr_syst_var}_", "downUpVar"],
                     labelsByAxis=[decorr_syst_var, "downUpVar"],
                     actionRequiresNomi=True,
@@ -2055,10 +2056,10 @@ def setup(
                 )
             else:
                 datagroups.addNormSystematic(
-                    name="FakeParam0",
+                    name=f"{datagroups.fakeName}Param0",
                     processes=[datagroups.fakeName],
                     groups=[
-                        "FakeParam0",
+                        f"{datagroups.fakeName}Param0",
                         "Fake",
                         "experiment",
                         "expNoLumi",
@@ -2096,6 +2097,7 @@ def setup(
         (datagroups.fakeName != "QCD" and args.qcdProcessName != "QCD")
         and datagroups.fakeName in datagroups.groups.keys()
         and not datagroups.xnorm
+        and args.fakeEstimation not in ["none"]
         and (
             args.fakeSmoothingMode != "binned"
             or (args.fakeEstimation in ["extrapolate"] and "mt" in fitvar)
@@ -2224,7 +2226,7 @@ def setup(
                     (1, 0.1),
                     (2, 0.1),
                 ]:
-                    subgroup = f"FakeParam{idx}"
+                    subgroup = f"{datagroups.fakeName}Param{idx}"
                     datagroups.addSystematic(
                         inputBaseName,
                         groups=[
@@ -2369,7 +2371,7 @@ def setup(
         # idx=0: signal-region norm uncertainty (T_0 = 1), magnitude = log(1.05)
         # to match the historical 5% log-normal on the fake process.
         for idx, mag in [(0, np.log(1.05)), (1, 0.1), (2, 0.1)]:
-            subgroup = f"FakeParam{idx}"
+            subgroup = f"{datagroups.fakeName}Param{idx}"
             datagroups.addSystematic(
                 inputBaseName,
                 groups=[
