@@ -263,11 +263,7 @@ def massWeightNames(matches=None, proc="", exclude=[]):
         for i in range(nweights)
         if int(abs(central - i) * 10) not in exclude
     ]
-    if (
-        proc
-        and (proc in samples.zprocs or proc == "Z")
-        and 2.1 not in exclude
-    ):
+    if proc and (proc in samples.zprocs or proc == "Z") and 2.1 not in exclude:
         # This is the PDG uncertainty (turned off for now since it doesn't seem to have been read into the nano)
         names.extend(["massShiftZ2p1MeVDown", "massShiftZ2p1MeVUp"])
 
