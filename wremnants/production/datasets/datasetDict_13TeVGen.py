@@ -57,6 +57,7 @@ def merge_samples(
     suffix="13TeVGen",
     processes=[
         "Zmumu",
+        "DYJetsToMuMuMass10to50",
         "Wplusmunu",
         "Wminusmunu",
         "Ztautau",
@@ -91,7 +92,10 @@ def merge_samples(
 
 
 # dict with NanoAOD samples
-dataDict = merge_samples({**dataDict_2016PostVFP, **dataDict_2017, **dataDict_2018})
+dataDict = merge_samples({
+    **dataDict_2016PostVFP,
+    **dataDict_2017,
+    **dataDict_2018})
 dataDict_extended = merge_samples(
     {
         **dataDict_2016PostVFP_extended,
