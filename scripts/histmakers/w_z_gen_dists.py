@@ -174,7 +174,9 @@ axis_chargel_gen = hist.axis.Regular(
 # )
 
 # axis_massWgen = hist.axis.Variable([4.0, 13000.0], name="massVgen")
-axis_massWgen = hist.axis.Variable([0, 75, 80, 85, 120.0, 13000], name="massVgen", underflow=False, overflow=False)
+axis_massWgen = hist.axis.Variable(
+    [0, 75, 80, 85, 120.0, 13000], name="massVgen", underflow=False, overflow=False
+)
 axis_massZgen = hist.axis.Variable([0, 60.0, 120.0, 13000], name="massVgen", underflow=False, overflow=False)
 
 theory_corrs = [*args.theoryCorr, *args.ewTheoryCorr]

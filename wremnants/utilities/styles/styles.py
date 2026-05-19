@@ -712,9 +712,7 @@ impact_labels.update(
 )
 
 # Nonprompt (fake) systematic shape parameters
-impact_labels.update(
-    {f"FakeParam{i}var0": f"Nonprompt syst. ({i})" for i in range(3)}
-)
+impact_labels.update({f"FakeParam{i}var0": f"Nonprompt syst. ({i})" for i in range(3)})
 
 # CT18Z PDF eigenvectors, symmetrized average and difference variations
 impact_labels.update(
