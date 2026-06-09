@@ -17,6 +17,7 @@ from wremnants.production import (
     generator_level_definitions,
     muon_calibration,
     muon_efficiencies_binned,
+    muon_efficiencies_insitu,
     muon_efficiencies_newVeto,
     muon_efficiencies_smooth,
     muon_efficiencies_veto,
@@ -31,9 +32,7 @@ from wremnants.production import (
     vertex,
 )
 from wremnants.production.datasets.dataset_tools import getDatasets
-from wremnants.production.helicity_utils_polvar import (
-    makehelicityWeightHelper_polvar,
-)
+from wremnants.production.helicity_utils_polvar import makehelicityWeightHelper_polvar
 from wremnants.production.histmaker_tools import (
     aggregate_groups,
     define_norm_weight_nRecoVtx,
@@ -53,6 +52,36 @@ parser.add_argument(
     "--makeMCefficiency",
     action="store_true",
     help="Save yields vs eta-pt-ut-passMT-passIso-passTrigger to derive 3D efficiencies for MC isolation and trigger (can run also with --onlyMainHistograms)",
+)
+parser.add_argument(
+    "--makeInsituEffMC",
+    action="store_true",
+    help="Emit the effMCprobe_{nominal,failIso,failHLT,failID} probe spectra "
+    "(eta,pt,charge,genUT) for the in-situ muon efficiency method, mirroring the "
+    "dilepton histmaker. The probe is the single prompt gen-matched veto muon and "
+    "the ID/HLT/Iso categories are defined on it. Returns early after these hists "
+    "(MC only); feed the output to scripts/corrections/make_insitu_effMC.py.",
+)
+parser.add_argument(
+    "--insituEffMCFile",
+    type=str,
+    default=None,
+    help="MC efficiency file (.pkl.lz4 from scripts/corrections/make_insitu_effMC.py) "
+    "enabling the in-situ muon efficiency for the single-muon analysis: the ID/HLT/Iso "
+    "scale factors are replaced by the single-leg in-situ helper (per-category "
+    "Chebyshev coefficient variations) and the external SF keeps only reco+tracking. "
+    "Without it the standard full muon SF is used.",
+)
+parser.add_argument(
+    "--insituSFFile",
+    type=str,
+    default=None,
+    help="Accumulated central in-situ Chebyshev coefficients (theta_central) "
+    ".pkl.lz4 from scripts/corrections/make_insitu_effSF.py, for the iterative "
+    "fit. The MC nominal is reweighted by the post-fit central SF before the "
+    "templates and syst tensors are filled, and the in-situ variations are "
+    "re-linearised around it. Default None = iteration 0 (theta_central=0, "
+    "== SF=1, current behaviour).",
 )
 parser.add_argument(
     "--onlyTheorySyst",
@@ -382,6 +411,61 @@ axis_uTAngleCosine = hist.axis.Regular(
     20, -1, 1, name="uTAngleCosine", overflow=False, underflow=False
 )
 
+# In-situ effMC probe spectra (--makeInsituEffMC): same (eta, pt, charge, genUT)
+# binning as the dilepton histmaker so the single-leg in-situ helper reads effMC
+# with the shared convention (make_insitu_effMC.py recombines the 4 categories,
+# the helper looks up effMC via boost-hist axis.index()).
+axis_pt_failID = hist.axis.Variable(
+    [
+        26,
+        27,
+        28,
+        29,
+        30,
+        31,
+        32,
+        33,
+        34,
+        35,
+        36,
+        37,
+        38,
+        40,
+        42,
+        45,
+        50,
+        int(round(args.pt[2])),
+    ],
+    name="pt",
+    underflow=False,
+    overflow=False,
+)
+axis_genUT = hist.axis.Variable(
+    [-30, -10, -5, 0, 5, 10, 20, 40, 100],
+    name="genUT",
+    underflow=False,
+    overflow=False,
+)
+axes_insitu_effMC = [
+    hist.axis.Regular(
+        int(args.eta[0]),
+        args.eta[1],
+        args.eta[2],
+        name="eta",
+        underflow=False,
+        overflow=False,
+    ),
+    axis_pt_failID,
+    hist.axis.Regular(2, -2.0, 2.0, name="charge", underflow=False, overflow=False),
+    axis_genUT,
+]
+cols_insitu_effMC = [
+    "probeMuons_eta0",
+    "probeMuons_pt0",
+    "probeMuons_charge0",
+    "probeMuons_tnpUT0",
+]
+
 # sum those groups up in post processing
 groups_to_aggregate = args.aggregateGroups
 
@@ -544,6 +628,17 @@ elif args.binnedScaleFactors:
     )
 else:
     logger.info("Using smoothed scale factors and uncertainties")
+    # When floating ID/HLT/Iso in-situ, the external SF keeps only the
+    # reco+tracking steps (mirrors the dilepton histmaker); ID/HLT/Iso are
+    # provided by the single-leg in-situ helper built below. The same
+    # reco+tracking-only SF is used when measuring the in-situ effMC
+    # (--makeInsituEffMC), so the probe weight carries reco+tracking SF but
+    # not the ID/HLT/Iso steps that are being measured.
+    insitu_effSteps = (
+        dict(baseEff_types=["reco", "tracking"], trigEff_types=[], isoEff_types=[])
+        if (args.insituEffMCFile is not None or args.makeInsituEffMC)
+        else {}
+    )
     muon_efficiency_helper, muon_efficiency_helper_syst, muon_efficiency_helper_stat = (
         muon_efficiencies_smooth.make_muon_efficiency_helpers_smooth(
             filename=args.sfFile,
@@ -553,6 +648,7 @@ else:
             isoEfficiencySmoothing=args.isoEfficiencySmoothing,
             smooth3D=args.smooth3dsf,
             isoDefinition=args.isolationDefinition,
+            **insitu_effSteps,
         )
     )
     if not args.noVetoSF:
@@ -574,6 +670,36 @@ else:
             )
 
 logger.info(f"SF file: {args.sfFile}")
+
+# In-situ muon efficiency helper (single-leg: ID/HLT/Iso floated as Chebyshev
+# polynomials for the single good muon). Built only when the MC-efficiency file
+# is provided; the first pass that produces it (--makeInsituEffMC) runs without.
+muon_insitu_efficiency_helper = None
+muon_insitu_central_helper = None
+insitu_parameter_labels = None
+# The in-situ central reweight folds W(theta_central) into nominal_weight, which
+# also feeds the effMCprobe_* spectra. effMC must stay iteration-independent, so
+# the effMC pre-step and an iteration reweight cannot run together.
+if args.makeInsituEffMC and args.insituSFFile is not None:
+    raise ValueError(
+        "--makeInsituEffMC and --insituSFFile are mutually exclusive: the central "
+        "reweight would distort the (iteration-independent) effMC. Compute effMC at "
+        "iteration 0 (no --insituSFFile), then reuse it for all iterations."
+    )
+if args.insituEffMCFile is not None:
+    (
+        muon_insitu_efficiency_helper,
+        muon_insitu_central_helper,
+        insitu_parameter_labels,
+    ) = muon_efficiencies_insitu.make_muon_insitu_efficiency_helper(
+        args.insituEffMCFile,
+        pt_range=(args.pt[1], args.pt[2]),
+        single_leg=True,
+        central_sf_file=args.insituSFFile,
+    )
+    logger.info(f"In-situ effMC file: {args.insituEffMCFile}")
+    if args.insituSFFile is not None:
+        logger.info(f"In-situ central SF file (iteration): {args.insituSFFile}")
 
 muon_efficiency_helper_syst_altBkg = {}
 if not args.noScaleFactors:
@@ -991,7 +1117,7 @@ def build_graph(df, dataset):
     if args.xnormOnly:
         return results, weightsum
 
-    if not args.makeMCefficiency and not args.noTrigger:
+    if not args.makeMCefficiency and not args.makeInsituEffMC and not args.noTrigger:
         # remove trigger, it will be part of the efficiency selection for passing trigger
         df = df.Filter(muon_selections.hlt_string(era))
 
@@ -1008,6 +1134,114 @@ def build_graph(df, dataset):
         dxybsCut=args.dxybsVeto if args.dxybsVeto > 0 else args.dxybs,
         useGlobalOrTrackerVeto=useGlobalOrTrackerVeto,
     )
+
+    # Build the event weight from the veto (probe) muon BEFORE the good-muon
+    # selection (mirrors the dilepton histmaker, which builds the muon SF weight
+    # from the veto-level muons). For a selected W event the single veto muon
+    # *is* the good muon, so the nominal weight is unchanged; doing it here makes
+    # the in-situ efficiency construction consistent -- the fail-ID probe in the
+    # extraction pass (--makeInsituEffMC) has no good muon at all.
+    makeInsituEff = args.insituEffMCFile is not None or args.makeInsituEffMC
+    if makeInsituEff and not dataset.is_data:
+        df = df.Define("probeMuons", "vetoMuons")
+        df = muon_calibration.define_corrected_reco_muon_kinematics(
+            df, "probeMuons", ["pt", "eta", "phi", "charge"]
+        )
+        df = muon_selections.select_standalone_muons(
+            df, dataset, args.trackerMuons, "probeMuons"
+        )
+        if args.useTnpMuonVarForSF:
+            df = df.Define("probeMuons_tnpPt0", "Muon_pt[probeMuons][0]")
+            df = df.Define("probeMuons_tnpEta0", "Muon_eta[probeMuons][0]")
+            df = df.Define("probeMuons_tnpCharge0", "Muon_charge[probeMuons][0]")
+        else:
+            df = df.Alias("probeMuons_tnpPt0", "probeMuons_pt0")
+            df = df.Alias("probeMuons_tnpEta0", "probeMuons_eta0")
+            df = df.Alias("probeMuons_tnpCharge0", "probeMuons_charge0")
+        # gen-level uT (boson projection): needed by the in-situ helper and the
+        # effMC probe spectra; the reco+tracking SF itself does not use it.
+        df = muon_selections.define_muon_uT_variable(
+            df,
+            isWorZ,
+            smooth3dsf=True,
+            colNamePrefix="probeMuons",
+            addWithTnpMuonVar=args.useTnpMuonVarForSF,
+        )
+        if not args.useTnpMuonVarForSF:
+            df = df.Alias("probeMuons_tnpUT0", "probeMuons_uT0")
+        df = df.Define("probeMuons_relIso0", f"{isoBranch}[probeMuons][0]")
+        df = df.Define(
+            "probeMuons_passIso0",
+            f"probeMuons_relIso0 < {args.isolationThreshold}",
+        )
+
+    # In-situ MC efficiency pre-step (--makeInsituEffMC, MC only): emit the probe
+    # (eta, pt, charge, genUT) spectrum for each of the 4 ID/HLT/Iso categories,
+    # then return. A single-muon W has no tag leg (unlike the dilepton tag-and-
+    # probe), so the probe is the prompt gen-matched veto muon and the categories
+    # are defined purely by what it passes. make_insitu_effMC.py recombines them
+    # into the per-step MC efficiencies. This returns BEFORE select_good_muons so
+    # failID probes (which have no good muon) are kept.
+    if args.makeInsituEffMC:
+        if not dataset.is_data and not isQCDMC:
+            # goodMuons MASK only (nMuons=-1 -> no Sum(goodMuons)==1 filter), so
+            # the probe's ID decision survives even for failID events.
+            df = muon_selections.select_good_muons(
+                df,
+                template_minpt,
+                template_maxpt,
+                nMuons=-1,
+                use_trackerMuons=args.trackerMuons,
+                use_isolation=False,
+                requirePixelHits=args.requirePixelHits,
+                dxybsCut=args.dxybs,
+            )
+            # keep probes inside the analysis pt window so passID below reduces
+            # to the muon ID decision (goodMuons also requires this pt range)
+            df = df.Filter(
+                f"probeMuons_pt0 > {template_minpt} && probeMuons_pt0 < {template_maxpt}"
+            )
+            # unbiased denominator: the probe must be a prompt postFSR gen muon
+            if not args.noGenMatchMC:
+                df = generator_level_definitions.define_postfsr_vars(df)
+                df = df.Filter(
+                    "wrem::hasMatchDR2(probeMuons_eta0,probeMuons_phi0,"
+                    "GenPart_eta[postfsrMuons],GenPart_phi[postfsrMuons],0.09)"
+                )
+            # per-probe ID / HLT / Iso decisions (Iso defined in the probe block)
+            df = df.Define("probeMuons_passID0", "goodMuons[probeMuons][0]")
+            df = df.Define(
+                "GoodTrigObjs",
+                f"wrem::goodMuonTriggerCandidate<wrem::Era::Era_{era}>(TrigObj_id,TrigObj_filterBits)",
+            )
+            df = df.Define(
+                "probeMuons_passTrigger0",
+                f"{muon_selections.hlt_string(era)} && wrem::hasTriggerMatch("
+                "probeMuons_eta0,probeMuons_phi0,"
+                "TrigObj_eta[GoodTrigObjs],TrigObj_phi[GoodTrigObjs])",
+            )
+            # MC event weight: genWeight sign x pileup. Per-muon-kinematics
+            # factors (reco/tracking SF, prefiring) cancel in the per-bin
+            # category ratio; pileup is the one that shapes the iso efficiency.
+            df = df.Define("weight_pu", pileup_helper, ["Pileup_nTrueInt"])
+            df = df.Define("effMC_weight", "weight*weight_pu")
+            # 0=nominal, 1=failIso, 2=failHLT, 3=failID
+            # (matches systematics.insitu_category_index)
+            df = df.Define(
+                "probeMuons_effMCcat",
+                "probeMuons_passID0 ? (probeMuons_passTrigger0 ? "
+                "(probeMuons_passIso0 ? 0 : 1) : 2) : 3",
+            )
+            for _icat, _cat in enumerate(["nominal", "failIso", "failHLT", "failID"]):
+                results.append(
+                    df.Filter(f"probeMuons_effMCcat == {_icat}").HistoBoost(
+                        f"effMCprobe_{_cat}",
+                        axes_insitu_effMC,
+                        [*cols_insitu_effMC, "effMC_weight"],
+                    )
+                )
+        return results, weightsum
+
     df = muon_selections.select_good_muons(
         df,
         template_minpt,
@@ -1255,15 +1489,29 @@ def build_graph(df, dataset):
             df = df.Alias("goodMuons_tnpEta0", "goodMuons_eta0")
             df = df.Alias("goodMuons_tnpCharge0", "goodMuons_charge0")
 
-        columnsForSF = [
-            "goodMuons_tnpPt0",
-            "goodMuons_tnpEta0",
-            "goodMuons_SApt0",
-            "goodMuons_SAeta0",
-            "goodMuons_tnpUT0",
-            "goodMuons_tnpCharge0",
-            "passIso",
-        ]
+        if makeInsituEff:
+            # reco+tracking-only SF evaluated on the probe (veto) muon, so the
+            # nominal weight is built consistently with the in-situ efficiency
+            # construction (ID/HLT/Iso are floated in-situ, not in the SF).
+            # The reco+tracking SF takes only [tnpPt0,tnpEta0,SApt0,SAeta0,
+            # tnpCharge0] -- no uT / passIso (those enter the floated steps).
+            columnsForSF = [
+                "probeMuons_tnpPt0",
+                "probeMuons_tnpEta0",
+                "probeMuons_SApt0",
+                "probeMuons_SAeta0",
+                "probeMuons_tnpCharge0",
+            ]
+        else:
+            columnsForSF = [
+                "goodMuons_tnpPt0",
+                "goodMuons_tnpEta0",
+                "goodMuons_SApt0",
+                "goodMuons_SAeta0",
+                "goodMuons_tnpUT0",
+                "goodMuons_tnpCharge0",
+                "passIso",
+            ]
 
         # define recoil uT, muon projected on boson pt, the latter is made using preFSR variables
         # TODO: fix it for not W/Z processes
@@ -1279,7 +1527,7 @@ def build_graph(df, dataset):
 
         # define_muon_uT_variable defined a uT variable using gen information, to get a more precise value for the purpose of applying scale factors
         # for using it as a fit observable we need another definition based only on reco observables, since it is also needed for data
-        if not args.smooth3dsf:
+        if not makeInsituEff and not args.smooth3dsf:
             columnsForSF.remove("goodMuons_tnpUT0")
 
         if not isQCDMC and not args.noScaleFactors:
@@ -1341,6 +1589,32 @@ def build_graph(df, dataset):
                 pixel_multiplicity_cols,
             )
             weight_expr += "*weight_pixel_multiplicity"
+
+        # Iterative in-situ SF (iteration >= 1): fold the post-fit central reweight
+        # W(theta_central) into the experimental weight here -- like the reco/tracking
+        # SF above -- so it is part of nominal_weight BEFORE
+        # define_theory_weights_and_corrs builds the pdf/scetlib/EW tensors (which bake
+        # in nominal_weight). The single good muon is the probe and always passes ID &
+        # HLT, so the category is simply nominal (isolated) or failIso. Gated on
+        # --insituSFFile (iteration 0 has theta_central=0 -> W=1, bit-identical run).
+        if args.insituSFFile is not None and muon_insitu_central_helper is not None:
+            df = df.Define(
+                "insituW_cat",
+                f"passIso ? {systematics.insitu_category_index['nominal']} "
+                f": {systematics.insitu_category_index['failIso']}",
+            )
+            df = df.Define(
+                "insituCentralW",
+                muon_insitu_central_helper,
+                [
+                    "goodMuons_pt0",
+                    "goodMuons_eta0",
+                    "goodMuons_charge0",
+                    "goodMuons_tnpUT0",
+                    "insituW_cat",
+                ],
+            )
+            weight_expr += "*insituCentralW"
 
         logger.debug(f"Exp weight defined: {weight_expr}")
         df = df.Define("exp_weight", weight_expr)
@@ -2314,6 +2588,23 @@ def build_graph(df, dataset):
                         cols,
                         what_analysis=thisAnalysis,
                         step=es,
+                        storage_type=storage_type,
+                    )
+                if muon_insitu_efficiency_helper is not None:
+                    # in-situ ID/HLT/Iso efficiency for the single good muon:
+                    # per-coefficient Chebyshev variations (unconstrained
+                    # nuisances). The muon passes ID & trigger in the nominal
+                    # selection; iso is a fit axis, so the category is nominal
+                    # when isolated and failIso otherwise.
+                    df = systematics.add_muon_insitu_efficiency_hists(
+                        results,
+                        df,
+                        muon_insitu_efficiency_helper,
+                        axes,
+                        cols,
+                        category_expr="passIso ? 0 : 1",
+                        single_leg=True,
+                        probe_collection="goodMuons",
                         storage_type=storage_type,
                     )
                 if isZ and not args.noGenMatchMC and not args.noVetoSF:
