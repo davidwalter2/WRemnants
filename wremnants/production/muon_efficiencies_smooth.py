@@ -98,6 +98,11 @@ def make_muon_efficiency_helpers_smooth(
     )  # for isolation and effStat only
 
     allEff_types = baseEff_types + trigEff_types + isoEff_types
+    # The in-situ efficiency path requests reco+tracking only (ID/HLT/Iso are
+    # floated in-situ), so use the reduced reco+tracking helpers (Sizes<2> syst
+    # tensor) instead of the full tag-and-probe ones, which require the 5-type
+    # (reco/tracking/idip/trigger/iso) histogram.
+    recotrack_only = set(allEff_types) == {"reco", "tracking"}
     eff_types_3D = (
         [] if not smooth3D else [x for x in trigEff_types] + [x for x in isoEff_types]
     )
@@ -430,10 +435,20 @@ def make_muon_efficiency_helpers_smooth(
         # case with only 2D histograms
         sf_syst_2D_pyroot = narf.hist_to_pyroot_boost(sf_syst_2D)
         # nomi and syst are stored in the same histogram, just use different helpers to override the () operator for now, until RDF is improved
-        helper = ROOT.wrem.muon_efficiency_smooth_helper[
-            templateAnalysisArg, Nsyst, type(sf_syst_2D_pyroot)
-        ](ROOT.std.move(sf_syst_2D_pyroot))
-        helper_syst = ROOT.wrem.muon_efficiency_smooth_helper_syst[
+        helper_class = (
+            ROOT.wrem.muon_efficiency_recotrack_helper
+            if recotrack_only
+            else ROOT.wrem.muon_efficiency_smooth_helper
+        )
+        helper_syst_class = (
+            ROOT.wrem.muon_efficiency_recotrack_helper_syst
+            if recotrack_only
+            else ROOT.wrem.muon_efficiency_smooth_helper_syst
+        )
+        helper = helper_class[templateAnalysisArg, Nsyst, type(sf_syst_2D_pyroot)](
+            ROOT.std.move(sf_syst_2D_pyroot)
+        )
+        helper_syst = helper_syst_class[
             templateAnalysisArg, Nsyst, type(sf_syst_2D_pyroot)
         ](helper)
 
