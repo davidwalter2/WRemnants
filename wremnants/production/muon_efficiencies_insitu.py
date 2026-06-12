@@ -31,10 +31,15 @@ insitu_n_coeff_ut = 3  # 2nd-order Chebyshev in ut (HLT, Iso only)
 # polynomial, so the windows are fixed here and must NOT follow the per-analysis
 # --pt range; the C++ helper clamps pt/ut to the window before the transform
 #   x̃ = 2*(clamp(v) - lo)/(hi - lo) - 1.
-# pt window = the dilepton probe-pt range (the measurement that constrains the
-# coefficients; W probes only populate x̃_pt up to its own pt cut).
+# pt window = the effMC probe-pt range (the fixed insitu_effMC_pt_edges grid up
+# to 90 GeV), so the effMC smoothing and the SF parameterisation share one
+# basis over the full measured range; the fit probes populate x̃_pt only up to
+# their analysis pt cut, beyond which the polynomial is an extrapolation
+# evaluated with the clamp. NB: changing this window redefines the meaning of
+# the coefficient nuisances -- accumulated theta_central (insituSFFile) pkls
+# and fit results from a previous window are NOT compatible.
 # ut window [-30, +100] matches the published smoothSF3D_uTm30to100 file.
-insitu_pt_range = (26.0, 70.0)
+insitu_pt_range = (26.0, 90.0)
 insitu_ut_range = (-30.0, 100.0)
 # Coarse uT bin edges shared by the genUT axis of the effMC probe spectra (both
 # histmakers) and the dilepton failHLT/failIso recoUT fit axis. Coarsened in the
@@ -61,16 +66,25 @@ insitu_step_group = {
 
 
 def insitu_pt_edges(pt_max):
-    """Probe-pt bin edges shared by the dilepton fail-category fit axes and the
-    effMC probe spectra of both histmakers. failID has falling probe-pt stats
-    above ~45 GeV (few/empty bins on a 1 GeV grid at high pt x forward eta):
-    1 GeV bins up to 38 GeV, then coarser toward the analysis upper pt cut
-    ``pt_max`` (the last edge follows the cut so the axis covers all probes).
+    """Probe-pt bin edges of the dilepton fail-category fit axes. failID has
+    falling probe-pt stats above ~45 GeV (few/empty bins on a 1 GeV grid at
+    high pt x forward eta): 1 GeV bins up to 38 GeV, then coarser toward the
+    analysis upper pt cut ``pt_max`` (the last edge follows the cut so the
+    axis covers all probes).
     """
     edges = [26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 40, 42, 45, 50]
     last = int(round(pt_max))
     assert last > edges[-1], f"upper pt cut {pt_max} must be above {edges[-1]}"
     return [*edges, last]
+
+
+def insitu_effMC_pt_edges():
+    """Probe-pt bin edges of the effMC probe spectra (both histmakers): the
+    fit grid up to 50 GeV plus coarse 65/90 bins beyond the analysis pt cut.
+    The extra high-pt leverage stabilises the logit-Chebyshev effMC smoothing
+    at the upper end of the shared Chebyshev pt window (insitu_pt_range),
+    which spans the same range."""
+    return [*insitu_pt_edges(65), 90]
 
 
 def insitu_ut_clamp_expr(var):
@@ -86,19 +100,20 @@ def insitu_ut_clamp_expr(var):
     return f"std::min(std::max({var}, {lo}f), {hi}f)"
 
 
-def make_insitu_effMC_axes(n_eta, eta_low, eta_high, pt_max):
+def make_insitu_effMC_axes(n_eta, eta_low, eta_high):
     """(axes, cols) of the effMCprobe_* probe spectra: (eta, pt, charge, genUT).
     Shared by the dilepton and single-muon histmakers so the effMC files from
     make_insitu_effMC.py follow one convention regardless of which histmaker
     produced them (the helper looks up effMC via boost-hist axis.index(), so the
-    variable pt axis is safe).
+    variable pt axis is safe). The pt axis is the fixed insitu_effMC_pt_edges
+    grid (..., 50, 65, 90), independent of the per-analysis pt cut.
     """
     axes = [
         hist.axis.Regular(
             int(n_eta), eta_low, eta_high, name="eta", underflow=False, overflow=False
         ),
         hist.axis.Variable(
-            insitu_pt_edges(pt_max), name="pt", underflow=False, overflow=False
+            insitu_effMC_pt_edges(), name="pt", underflow=False, overflow=False
         ),
         hist.axis.Regular(2, -2.0, 2.0, name="charge", underflow=False, overflow=False),
         hist.axis.Variable(

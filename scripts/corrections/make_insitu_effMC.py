@@ -5,8 +5,19 @@ import hist
 import matplotlib.pyplot as plt
 import mplhep as hep
 import numpy as np
+from numpy.polynomial import chebyshev as npcheb
+from scipy.optimize import least_squares
+from scipy.special import expit
+from scipy.special import logit as logit_fn
 
 from wremnants.postprocessing.datagroups.datagroups import Datagroups
+from wremnants.production.muon_efficiencies_insitu import (
+    insitu_effMC_max,
+    insitu_n_coeff_pt,
+    insitu_n_coeff_ut,
+    insitu_pt_range,
+    insitu_ut_range,
+)
 from wremnants.utilities import common
 from wremnants.utilities.io_tools import base_io
 from wums import logging, output_tools, plot_tools
@@ -110,6 +121,40 @@ parser.add_argument(
     "instead of the tag-based effMCprobe_*. Processes whose input lacks them "
     "fall back to effMCprobe_* with an info message (the single-muon histmaker "
     "output is tag-unbiased by construction).",
+)
+parser.add_argument(
+    "--smooth",
+    action="store_true",
+    help="Smooth the per-step effMC with the same logit-Chebyshev form as the "
+    "in-situ SF parameterisation: logit(e) = sum_k c_k T_k(x_pt) [x T_m(x_ut)], "
+    "with the shared clamped x-tilde windows, fitted per (eta[, charge]) cell to "
+    "the binned efficiencies (variance-weighted least squares). The pkl then "
+    "carries the smoothed effMC (what the in-situ helper consumes) plus the raw "
+    "one as effMC_raw; the per-cell plots overlay the smooth curves.",
+)
+parser.add_argument(
+    "--smoothCoeffPt",
+    type=int,
+    default=insitu_n_coeff_pt,
+    help="Number of Chebyshev coefficients in pt for --smooth (default: same "
+    "order as the in-situ SF parameterisation).",
+)
+parser.add_argument(
+    "--smoothCoeffUt",
+    type=int,
+    default=insitu_n_coeff_ut,
+    help="Number of Chebyshev coefficients in uT for --smooth (trigger/iso; "
+    "default: same order as the in-situ SF parameterisation).",
+)
+parser.add_argument(
+    "--plotPtRange",
+    type=float,
+    nargs=2,
+    default=[26.0, 65.0],
+    help="Displayed pt-axis range of every plot with a pt axis, so productions "
+    "with different upper pt cuts (e.g. 26-70 vs 26-90) are directly "
+    "comparable. The underlying histograms, fits and pkl outputs keep the "
+    "full effMC range.",
 )
 parser.add_argument("--debug", action="store_true", help="Print debug output")
 args = parser.parse_args()
@@ -398,6 +443,163 @@ def compute_effMC(process):
     }
 
 
+def _cheb_basis(x, n):
+    """Chebyshev basis [T_0(x), ..., T_{n-1}(x)] at array x (the convention of
+    the in-situ SF parameterisation, cf. plot_insitu_effSF.py)."""
+    return np.array([npcheb.chebval(x, [0] * i + [1]) for i in range(n)])
+
+
+def _cheb_x(v, lo, hi):
+    """Clamped x-tilde transform of the in-situ Chebyshev windows."""
+    return 2.0 * (np.clip(v, lo, hi) - lo) / (hi - lo) - 1.0
+
+
+def _fit_logit_cheb(y, sig, n_eff, valid, B):
+    """Variance-weighted least-squares fit of expit(c @ B) to the per-bin
+    efficiencies y. ``valid`` masks fitted bins (den > 0). The per-bin sigma is
+    floored at the boundary-aware binomial scale 1/(n_eff + 2), with n_eff =
+    den^2/var_den effective counts, so eff >= 1 bins -- whose naive binomial
+    variance is zero -- enter with a finite, statistically sensible weight
+    instead of dominating the fit. Returns (coeffs, chi2, ndf), or (None, 0, 0)
+    when the cell has fewer valid bins than coefficients or the fit fails."""
+    n_coeff = B.shape[0]
+    if int(valid.sum()) < n_coeff:
+        return None, 0.0, 0
+    sig_floor = 1.0 / (n_eff[valid] + 2.0)
+    w = 1.0 / np.maximum(np.maximum(sig[valid], sig_floor), 1e-6)
+    Bm, ym = B[:, valid], y[valid]
+    e0 = np.clip(np.average(ym, weights=w**2), 1e-3, 1.0 - 1e-3)
+    c0 = np.zeros(n_coeff)
+    c0[0] = logit_fn(e0)
+    res = least_squares(lambda c: (expit(c @ Bm) - ym) * w, c0)
+    if not res.success:
+        return None, 0.0, 0
+    return res.x, float(2.0 * res.cost), max(int(valid.sum()) - n_coeff, 1)
+
+
+def _smooth_effMC(process):
+    """Replace the per-step effMC of one process by logit-Chebyshev fits: the
+    same functional form, clamped x-tilde windows and Chebyshev convention as
+    the in-situ SF parameterisation (orders from --smoothCoeffPt/Ut, coefficient
+    layout pt-major like the SF nuisances). Fitted per (eta, charge) cell for
+    idip/trigger and per eta for iso, at the bin centers (matching the per-event
+    bin lookup of the helper). Cells with too few valid bins or a failed fit
+    keep the raw values (logged). Bins that are empty in the raw effMC get the
+    model value (the fit covers the full grid). Modifies process_data[process]:
+        effMC          smoothed hists (drop-in for the pkl / in-situ helper)
+        effMC_raw      the raw hists
+        smooth_coeffs  {step: {(i_eta, j_q): coeffs}}  (j_q None for iso)
+    """
+    pd = process_data[process]
+    eta_ax, pt_ax, charge_ax, ut_ax = pd["axes"]
+    nk, nm = args.smoothCoeffPt, args.smoothCoeffUt
+    npt, nut = pt_ax.size, ut_ax.size
+    Tp = _cheb_basis(_cheb_x(pt_ax.centers, *insitu_pt_range), nk)  # (nk, npt)
+    Tu = _cheb_basis(_cheb_x(ut_ax.centers, *insitu_ut_range), nm)  # (nm, nut)
+    # flattened (pt, ut) tensor-product basis, C-order matching .reshape(-1)
+    B2 = (Tp[:, None, :, None] * Tu[None, :, None, :]).reshape(nk * nm, npt * nut)
+
+    pd["effMC_raw"] = pd["effMC"]
+    pd["smooth_coeffs"] = {}
+    smoothed = {}
+    for step in steps:
+        num, den = pd["step_num"][step], pd["step_den"][step]
+        vn, vd = pd["step_var_num"][step], pd["step_var_den"][step]
+        if step == "idip":
+            # the idip effMC is uT-collapsed -> (eta, pt, charge)
+            num, den, vn, vd = (a.sum(axis=-1) for a in (num, den, vn, vd))
+        eff, var = _eff_and_var(num, den, vn, vd)
+        sig = np.sqrt(np.maximum(var, 0.0))
+        # effective (unweighted-equivalent) counts per bin, for the boundary-
+        # aware sigma floor in the fit
+        neff = np.where(vd > 0, den**2 / np.maximum(vd, 1e-12), 0.0)
+
+        h_new = pd["effMC_raw"][step].copy()
+        view = h_new.view(flow=False)
+        coeffs = {}
+        chi2_ndf = []
+        n_fallback = 0
+        charge_iter = range(charge_ax.size) if step != "iso" else [None]
+        for i_eta in range(eta_ax.size):
+            for j_q in charge_iter:
+                if step == "idip":
+                    y, s = eff[i_eta, :, j_q], sig[i_eta, :, j_q]
+                    d, ne = den[i_eta, :, j_q], neff[i_eta, :, j_q]
+                    B = Tp
+                elif step == "trigger":
+                    y = eff[i_eta, :, j_q, :].reshape(-1)
+                    s = sig[i_eta, :, j_q, :].reshape(-1)
+                    d = den[i_eta, :, j_q, :].reshape(-1)
+                    ne = neff[i_eta, :, j_q, :].reshape(-1)
+                    B = B2
+                else:
+                    y = eff[i_eta].reshape(-1)
+                    s = sig[i_eta].reshape(-1)
+                    d = den[i_eta].reshape(-1)
+                    ne = neff[i_eta].reshape(-1)
+                    B = B2
+                c, chi2, ndf = _fit_logit_cheb(y, s, ne, d > 0, B)
+                if c is None:
+                    n_fallback += 1
+                    continue  # this cell keeps the raw values
+                sm = np.clip(expit(c @ B), 1e-6, insitu_effMC_max)
+                if step == "idip":
+                    view[i_eta, :, j_q] = sm
+                elif step == "trigger":
+                    view[i_eta, :, j_q, :] = sm.reshape(npt, nut)
+                else:
+                    view[i_eta] = sm.reshape(npt, nut)
+                coeffs[(i_eta, j_q)] = c
+                chi2_ndf.append(chi2 / ndf)
+        smoothed[step] = h_new
+        pd["smooth_coeffs"][step] = coeffs
+        msg = f"smooth effMC[{process}][{step}]: {len(coeffs)} cells fitted"
+        if chi2_ndf:
+            arr = np.array(chi2_ndf)
+            msg += f" (chi2/ndf mean {arr.mean():.2f}, max {arr.max():.2f})"
+        if n_fallback:
+            msg += f"; {n_fallback} cells kept raw (too few bins or failed fit)"
+        logger.info(msg)
+    pd["effMC"] = smoothed
+
+
+def _smooth_eval_cell(process, step, i_eta, j_q, pt_vals, j_ut=None):
+    """Smoothed effMC curve of one fitted cell evaluated at pt_vals.
+    idip: e(pt). trigger/iso with j_ut: e(pt) at that uT bin center. trigger/iso
+    without j_ut: the den-weighted uT average at the pt BIN of each pt value
+    (matching how the raw uT-integrated points are built). None if the cell has
+    no fit."""
+    pd = process_data[process]
+    c = pd.get("smooth_coeffs", {}).get(step, {}).get((i_eta, j_q))
+    if c is None:
+        return None
+    nk, nm = args.smoothCoeffPt, args.smoothCoeffUt
+    pt_vals = np.asarray(pt_vals, dtype=float)
+    Tp = _cheb_basis(_cheb_x(pt_vals, *insitu_pt_range), nk)  # (nk, npts)
+    if step == "idip":
+        return expit(c @ Tp)
+    _, pt_ax_p, _, ut_ax_p = pd["axes"]
+    if j_ut is not None:
+        Tu1 = _cheb_basis(
+            _cheb_x(np.array([ut_ax_p.centers[j_ut]]), *insitu_ut_range), nm
+        )[:, 0]
+        B = (Tp[:, None, :] * Tu1[None, :, None]).reshape(nk * nm, pt_vals.size)
+        return expit(c @ B)
+    Tu = _cheb_basis(_cheb_x(ut_ax_p.centers, *insitu_ut_range), nm)
+    B = (Tp[:, None, :, None] * Tu[None, :, None, :]).reshape(
+        nk * nm, pt_vals.size * ut_ax_p.size
+    )
+    e2 = expit(c @ B).reshape(pt_vals.size, ut_ax_p.size)
+    den = pd["step_den"][step]
+    w_bin = den[i_eta, :, j_q, :] if j_q is not None else den[i_eta]
+    ipt = np.clip(
+        np.searchsorted(pt_ax_p.edges, pt_vals, side="right") - 1, 0, pt_ax_p.size - 1
+    )
+    w = w_bin[ipt]  # (npts, nut)
+    wsum = w.sum(axis=1)
+    return np.where(wsum > 0, (e2 * w).sum(axis=1) / np.maximum(wsum, 1e-9), np.nan)
+
+
 # Compute effMC for every requested process
 process_data = {}
 for process in args.process:
@@ -407,6 +609,8 @@ for process in args.process:
         )
         continue
     process_data[process] = compute_effMC(process)
+    if args.smooth:
+        _smooth_effMC(process)
     for step, h_out in process_data[process]["effMC"].items():
         e = h_out.view(flow=False)
         inrange = (e > 0) & (e < 1)
@@ -519,18 +723,29 @@ def _proc_color(process):
     return PROCESS_COLORS.get(_parse_process_entry(process)[0])
 
 
+def _is_wo_tag(process):
+    """Whether this entry's probe spectra are tag-unbiased: an explicit
+    ':unbiased' variant, an entry resolved to the unbiased spectra (global
+    --unbiased), or an entry read from the single-muon histmaker, which is
+    tag-unbiased by construction (gen-based probes, no tag leg)."""
+    if _parse_process_entry(process)[1]:
+        return True
+    if probe_names[process][categories[0]][0].startswith("effMCprobeUnbiased"):
+        return True
+    src_dg, _ = process_source[process]
+    return src_dg.mode == "w_mass"
+
+
 def _proc_label(process):
-    if process in PROCESS_LABELS:
-        return PROCESS_LABELS[process]
-    group, unbiased = _parse_process_entry(process)
+    group, _ = _parse_process_entry(process)
     base = PROCESS_LABELS.get(group, group)
-    return f"{base} (tag-unbiased)" if unbiased else base
+    return f"{base} (w/o tag)" if _is_wo_tag(process) else base
 
 
 def _proc_linestyle(process):
-    # dashed for the tag-unbiased variant so it is distinguishable from the
-    # tag-based curve of the same process (same color)
-    return "--" if _parse_process_entry(process)[1] else "-"
+    # dashed = w/o tag (incl. the single-muon histmaker entries), so the
+    # linestyle uniformly encodes the probe definition
+    return "--" if _is_wo_tag(process) else "-"
 
 
 # step -> (filename charge token); idip/trigger are charge-split, iso is "both".
@@ -635,7 +850,12 @@ def make_effMC_plots(plotdir):
     }
     charge_tags = {-1: ("minus", r"$\mu^{-}$"), +1: ("plus", r"$\mu^{+}$")}
 
-    procs_present = list(process_data.keys())
+    # w/o-tag entries first: with the two-column legend (column-major fill)
+    # they then group in one column, and the dashed w/o-tag curves are drawn
+    # below the solid tag-based ones.
+    procs_present = [p for p in process_data if _is_wo_tag(p)] + [
+        p for p in process_data if not _is_wo_tag(p)
+    ]
     # Reference process whose efficiency drives the shared y-axis range. Other
     # processes (e.g. Ztautau) have noisy low-stat per-bin efficiencies that
     # would otherwise blow up the range, so they are excluded from the ylim
@@ -703,6 +923,8 @@ def make_effMC_plots(plotdir):
                         capsize=0,
                     )
                 ax.set_xlabel(axis_xlabels[axis_name])
+                if axis_name == "pt":
+                    ax.set_xlim(*args.plotPtRange)
                 ax.set_ylabel(f"MC efficiency ({step})")
                 ax.set_ylim(ymin, ymax)
                 _draw_unity_line(ax)
@@ -803,6 +1025,15 @@ def make_effMC_plots(plotdir):
                         elinewidth=1.0,
                         capsize=0,
                     )
+                    if args.smooth:
+                        # smooth logit-Chebyshev fit (uT-dependent steps:
+                        # den-weighted uT average, matching the raw points)
+                        pt_fine = np.linspace(pt_ax_p.edges[0], pt_ax_p.edges[-1], 200)
+                        y_sm = _smooth_eval_cell(process, step, i_eta, j_q, pt_fine)
+                        if y_sm is not None:
+                            ax.plot(
+                                pt_fine, y_sm, color=color, linewidth=1.2, alpha=0.85
+                            )
                 if j_q is not None:
                     qkey = int(round(charge_ax.centers[j_q]))
                     tag, qlabel = charge_tags.get(qkey, (str(qkey), f"q={qkey}"))
@@ -837,6 +1068,7 @@ def make_effMC_plots(plotdir):
                     fontsize=18,
                 )
                 ax.set_xlabel(r"$p_T^\mu$ [GeV]")
+                ax.set_xlim(*args.plotPtRange)
                 ax.set_ylabel(f"MC efficiency ({step})")
                 ax.set_ylim(ymin, ymax)
                 _draw_unity_line(ax)
@@ -905,6 +1137,22 @@ def make_effMC_plots(plotdir):
                             elinewidth=1.0,
                             capsize=0,
                         )
+                        if args.smooth:
+                            # smooth logit-Chebyshev fit at this uT bin center
+                            pt_fine = np.linspace(
+                                pt_ax_p.edges[0], pt_ax_p.edges[-1], 200
+                            )
+                            y_sm = _smooth_eval_cell(
+                                process, step, i_eta, j_q, pt_fine, j_ut=j_ut
+                            )
+                            if y_sm is not None:
+                                ax.plot(
+                                    pt_fine,
+                                    y_sm,
+                                    color=color,
+                                    linewidth=1.2,
+                                    alpha=0.85,
+                                )
                     if j_q is not None:
                         qkey = int(round(charge_ax.centers[j_q]))
                         tag, qlabel = charge_tags.get(qkey, (str(qkey), f"q={qkey}"))
@@ -923,6 +1171,7 @@ def make_effMC_plots(plotdir):
                         fontsize=18,
                     )
                     ax.set_xlabel(r"$p_T^\mu$ [GeV]")
+                    ax.set_xlim(*args.plotPtRange)
                     ax.set_ylabel(f"MC efficiency ({step})")
                     ax.set_ylim(ymin, ymax)
                     _draw_unity_line(ax)
@@ -943,7 +1192,550 @@ def make_effMC_plots(plotdir):
         output_tools.copy_to_eos(outdir, plotdir)
 
 
+def make_corrC_plots(plotdir):
+    """Tag-conditioning correlation factor C = eff(T&P-like) / eff(tag-unbiased),
+    per step, for every group with both a tag-based and a ':unbiased' entry in
+    --process (e.g. --process Zmumu Zmumu:unbiased).
+
+    C is the per-bin ratio of the conditional-on-tag to the inclusive probe
+    efficiency. In the in-situ weight model it multiplies the probe-leg
+    efficiency of the (tag-conditioned) Z fit categories: it cancels exactly in
+    the pass weight Ce'/(Ce) but survives in the fail weight (1-Ce')/(1-Ce),
+    where the fail-category leverage on the SF scales as Ce/(1-Ce) -- so a
+    per-mille C-1 matters wherever the fail fraction is small (idip at high
+    |eta|). Using the tag-based effMC in the Z helper implements C from MC to
+    first order; these plots quantify it.
+
+    Layout:
+        <plotdir>/corrC/corrC_<step>_proj_<axis>[_q<tag>]      1D projections
+        <plotdir>/corrC/corrC_<step>_{etapt,ptut}[_q<tag>]     2D maps
+        <plotdir>/corrC/ptut/...                               2D per-eta maps
+        <plotdir>/corrC/per_cell/corrC_idip_pt_eta<i>_q<tag>   C(pT) per cell
+        <plotdir>/corrC/per_cell_ut/eta<i>/corrC_<step>_pt_eta<i>_ut<j>[_q<tag>]
+                                       C(pT) per native (eta[, q], uT) cell
+
+    With --smooth, C is additionally derived from the smoothed efficiencies:
+    the 1D projections gain a smooth-C line (den-weighted projection of the
+    smoothed effMC per sample, same composition convention as the raw points),
+    and every 2D map gets a parallel '_smooth' file (direct ratio at the
+    native bins; den-weighted averages where an axis is integrated).
+
+    NB: the error bars combine the two efficiencies' stat variances in
+    quadrature; the probe samples overlap strongly (tag-based probes are
+    mostly a subset of the unbiased ones), so this overestimates the
+    uncertainty on C.
+    """
+    pairs = []
+    for entry in process_data:
+        group, unbiased = _parse_process_entry(entry)
+        if unbiased and group in process_data:
+            pairs.append((group, entry))
+    if not pairs:
+        return
+
+    outdir = output_tools.make_plot_dir(*plotdir.rsplit("/", 1), eoscp=args.eoscp)
+    corr_dir = os.path.join(outdir, "corrC")
+    os.makedirs(corr_dir, exist_ok=True)
+    input_meta_local = {}
+    for input_file in args.inputFile:
+        meta = base_io.get_metadata(input_file)
+        if meta:
+            input_meta_local[os.path.basename(input_file)] = meta
+
+    axis_xlabels = {
+        "eta": r"$\eta_\mu$",
+        "pt": r"$p_T^\mu$ [GeV]",
+        "genUT": r"$u_T$ [GeV]",
+    }
+    charge_tags = {-1: ("minus", r"$\mu^{-}$"), +1: ("plus", r"$\mu^{+}$")}
+
+    def _C_of(num_t, den_t, num_u, den_u):
+        """Masked C array from tag/unbiased counts (masked where either
+        efficiency is empty)."""
+        eff_t, eff_u = _ratio(num_t, den_t), _ratio(num_u, den_u)
+        return np.ma.masked_where((eff_t <= 0) | (eff_u <= 0), _ratio(eff_t, eff_u))
+
+    def _C_ratio(eff_t, eff_u):
+        """Masked C array from two efficiency arrays."""
+        return np.ma.masked_where((eff_t <= 0) | (eff_u <= 0), _ratio(eff_t, eff_u))
+
+    def _smooth_eff_and_w(entry, step):
+        """Smoothed per-bin efficiencies and their den weights on the native
+        smoothed grid: idip (eta, pt, charge) [uT-collapsed den], trigger
+        (eta, pt, charge, uT), iso (eta, pt, uT). (None, None) without
+        --smooth fits."""
+        pdd = process_data[entry]
+        if "smooth_coeffs" not in pdd:
+            return None, None
+        e = pdd["effMC"][step].values()
+        w = pdd["step_den"][step]
+        if step == "idip":
+            w = w.sum(axis=-1)
+        return e, w
+
+    def _proj_weighted(vals, w, ax_idx, q_idx=None):
+        """Weighted average of per-bin values onto one axis (optionally keeping
+        the charge axis), mirroring _project_eff's axis handling."""
+        keep = (ax_idx,) if q_idx is None else (ax_idx, q_idx)
+        sum_axes = tuple(i for i in range(vals.ndim) if i not in keep)
+        num_p = (vals * w).sum(axis=sum_axes)
+        den_p = w.sum(axis=sum_axes)
+        if q_idx is not None and ax_idx > q_idx:
+            num_p, den_p = num_p.T, den_p.T
+        return _ratio(num_p, den_p)
+
+    def _wavg(e, w, axis):
+        """Den-weighted average of smoothed efficiencies over one axis; 0
+        (-> masked downstream) where the weight sum vanishes."""
+        ws = w.sum(axis=axis)
+        return np.where(ws > 0, (e * w).sum(axis=axis) / np.maximum(ws, 1e-9), 0.0)
+
+    def _halfrange(masked):
+        """Robust symmetric color half-range around 1 (noisy bins excluded)."""
+        dev = np.abs(np.ma.compressed(masked) - 1.0)
+        return max(0.002, float(np.percentile(dev, 98)) if dev.size else 0.005)
+
+    def _plot_C_map(
+        masked, x_edges, y_edges, x_name, y_name, halfrange, step, label, out_dir, name
+    ):
+        fig, ax = plt.subplots(figsize=(9, 7))
+        mesh = ax.pcolormesh(
+            x_edges,
+            y_edges,
+            masked.T,
+            cmap="RdBu_r",
+            vmin=1.0 - halfrange,
+            vmax=1.0 + halfrange,
+        )
+        fig.colorbar(mesh, ax=ax, label=rf"$C$ = eff(T&P) / eff(unbiased) ({step})")
+        ax.set_xlabel(axis_xlabels[x_name])
+        ax.set_ylabel(axis_xlabels[y_name])
+        if x_name == "pt":
+            ax.set_xlim(*args.plotPtRange)
+        if y_name == "pt":
+            ax.set_ylim(*args.plotPtRange)
+        ax.text(
+            0.04, 0.94, label, transform=ax.transAxes, ha="left", va="top", fontsize=16
+        )
+        plot_tools.add_decor(ax, "CMS", None, data=False, lumi=None, loc=0)
+        plot_tools.save_pdf_and_png(out_dir, name)
+        plt.close(fig)
+        output_tools.write_index_and_log(
+            out_dir, name, args=args, analysis_meta_info=input_meta_local
+        )
+
+    for step in steps:
+        _, _, _, _, axis_names, charge_dep = _step_num_den(pairs[0][0], step)
+        for axis_name in _step_proj_axes(step):
+            ax_idx = axis_names.index(axis_name)
+            q_idx = axis_names.index("charge") if charge_dep else None
+
+            charge_iter = list(range(charge_ax.size)) if charge_dep else [None]
+            for j_q in charge_iter:
+                per_pair_C = {}
+                per_pair_var = {}
+                for group, unb_entry in pairs:
+                    eff = {}
+                    var = {}
+                    for key, entry in (("tag", group), ("unb", unb_entry)):
+                        num, den, var_num, var_den, _, _ = _step_num_den(entry, step)
+                        eff_p, var_p = _project_eff(
+                            num, den, var_num, var_den, ax_idx, q_idx
+                        )
+                        if j_q is not None:
+                            eff_p, var_p = eff_p[:, j_q], var_p[:, j_q]
+                        eff[key], var[key] = eff_p, var_p
+                    C = _safe_ratio_1d(eff["tag"], eff["unb"])
+                    # quadrature of the two relative variances (overestimate,
+                    # see docstring)
+                    rel2 = _safe_ratio_1d(var["tag"], eff["tag"] ** 2) + _safe_ratio_1d(
+                        var["unb"], eff["unb"] ** 2
+                    )
+                    per_pair_C[group] = C
+                    per_pair_var[group] = C**2 * rel2
+
+                fig, ax = plt.subplots(figsize=(8, 6))
+                lo, hi = 1.0, 1.0
+                for group, unb_entry in pairs:
+                    x_ax = _proc_axis(group, axis_name)
+                    y = per_pair_C[group]
+                    err = np.sqrt(np.maximum(per_pair_var[group], 0.0))
+                    color = _proc_color(group)
+                    ax.step(
+                        x_ax.edges,
+                        np.concatenate([y[:1], y]),
+                        where="pre",
+                        color=color,
+                        label=_proc_label(group),
+                    )
+                    ax.errorbar(
+                        x_ax.centers,
+                        y,
+                        yerr=err,
+                        fmt="none",
+                        ecolor=color,
+                        elinewidth=1.0,
+                        capsize=0,
+                    )
+                    if args.smooth:
+                        # C from the smoothed efficiencies (den-weighted
+                        # projection per sample, same convention as the raw)
+                        e_t, w_t = _smooth_eff_and_w(group, step)
+                        e_u, w_u = _smooth_eff_and_w(unb_entry, step)
+                        if e_t is not None and e_u is not None:
+                            p_t = _proj_weighted(e_t, w_t, ax_idx, q_idx)
+                            p_u = _proj_weighted(e_u, w_u, ax_idx, q_idx)
+                            if j_q is not None:
+                                p_t, p_u = p_t[:, j_q], p_u[:, j_q]
+                            C_sm = _safe_ratio_1d(p_t, p_u)
+                            ax.plot(
+                                x_ax.centers,
+                                np.where(C_sm > 0, C_sm, np.nan),
+                                color=color,
+                                linewidth=1.2,
+                                alpha=0.85,
+                            )
+                    good = y > 0
+                    if axis_name == "pt":
+                        # y-range from the displayed pt window only
+                        good &= (x_ax.centers >= args.plotPtRange[0]) & (
+                            x_ax.centers <= args.plotPtRange[1]
+                        )
+                    if good.any():
+                        lo = min(lo, float((y - err)[good].min()))
+                        hi = max(hi, float((y + err)[good].max()))
+                margin = max(0.002, 0.2 * (hi - lo))
+                ax.set_xlabel(axis_xlabels[axis_name])
+                if axis_name == "pt":
+                    ax.set_xlim(*args.plotPtRange)
+                ax.set_ylabel(rf"$C$ = eff(T&P) / eff(unbiased) ({step})")
+                ax.set_ylim(lo - margin, hi + margin)
+                _draw_unity_line(ax)
+                ax.legend(loc="upper left", ncol=2, frameon=False)
+
+                if j_q is not None:
+                    qkey = int(round(charge_ax.centers[j_q]))
+                    tag, qlabel = charge_tags.get(qkey, (str(qkey), f"q={qkey}"))
+                    ax.text(
+                        0.04,
+                        0.06,
+                        qlabel,
+                        transform=ax.transAxes,
+                        ha="left",
+                        va="bottom",
+                        fontsize=18,
+                    )
+                    suffix = f"_q{tag}"
+                else:
+                    suffix = ""
+
+                plot_tools.add_decor(ax, "CMS", None, data=False, lumi=None, loc=0)
+                plot_name = f"corrC_{step}_proj_{axis_name}{suffix}"
+                plot_tools.save_pdf_and_png(corr_dir, plot_name)
+                plt.close(fig)
+                output_tools.write_index_and_log(
+                    corr_dir,
+                    plot_name,
+                    args=args,
+                    analysis_meta_info=input_meta_local,
+                )
+
+        # ---- 2D maps of C ----
+        # (eta, pt) uT-integrated, one per charge for the charge-dep steps;
+        # for the uT-dependent steps (trigger, iso) also (pt, uT) maps:
+        # eta-integrated in the main folder, plus one per eta slice in ptut/
+        # (the cells entering the (pT, uT) parameterisation), the latter with
+        # a color range shared across the eta slices of one (step, charge) so
+        # the maps are directly comparable.
+        charge_iter = list(range(charge_ax.size)) if charge_dep else [None]
+        if step in ("trigger", "iso"):
+            ptut_dir = os.path.join(corr_dir, "ptut")
+            os.makedirs(ptut_dir, exist_ok=True)
+        for group, unb_entry in pairs:
+            num_t, den_t, *_ = _step_num_den(group, step)
+            num_u, den_u, *_ = _step_num_den(unb_entry, step)
+            eta_edges = _proc_axis(group, "eta").edges
+            pt_edges = _proc_axis(group, "pt").edges
+            ut_edges = _proc_axis(group, "genUT").edges
+            group_tag = f"_{group}" if len(pairs) > 1 else ""
+            # smoothed efficiencies (with their den weights) when available
+            es_t, ws_t = _smooth_eff_and_w(group, step) if args.smooth else (None, None)
+            es_u, ws_u = (
+                _smooth_eff_and_w(unb_entry, step) if args.smooth else (None, None)
+            )
+            have_smooth = es_t is not None and es_u is not None
+
+            for j_q in charge_iter:
+                if j_q is not None:
+                    nt, dt = num_t[:, :, j_q, :], den_t[:, :, j_q, :]
+                    nu, du = num_u[:, :, j_q, :], den_u[:, :, j_q, :]
+                    if have_smooth:
+                        # idip smoothed grid is uT-collapsed (eta, pt, charge)
+                        if step == "idip":
+                            et, wt = es_t[:, :, j_q], ws_t[:, :, j_q]
+                            eu, wu = es_u[:, :, j_q], ws_u[:, :, j_q]
+                        else:
+                            et, wt = es_t[:, :, j_q, :], ws_t[:, :, j_q, :]
+                            eu, wu = es_u[:, :, j_q, :], ws_u[:, :, j_q, :]
+                    qkey = int(round(charge_ax.centers[j_q]))
+                    tag, qlabel = charge_tags.get(qkey, (str(qkey), f"q={qkey}"))
+                    base_label = f"{_proc_label(group)}, {qlabel}"
+                    suffix = f"_q{tag}"
+                else:
+                    nt, dt, nu, du = num_t, den_t, num_u, den_u
+                    if have_smooth:
+                        et, wt, eu, wu = es_t, ws_t, es_u, ws_u
+                    base_label = _proc_label(group)
+                    suffix = ""
+
+                # (eta, pt), uT integrated
+                C = _C_of(nt.sum(-1), dt.sum(-1), nu.sum(-1), du.sum(-1))
+                _plot_C_map(
+                    C,
+                    eta_edges,
+                    pt_edges,
+                    "eta",
+                    "pt",
+                    _halfrange(C),
+                    step,
+                    base_label,
+                    corr_dir,
+                    f"corrC_{step}_etapt{group_tag}{suffix}",
+                )
+                if have_smooth:
+                    # idip is already (eta, pt); uT-dependent steps use the
+                    # den-weighted uT average per sample
+                    if step == "idip":
+                        C_sm = _C_ratio(et, eu)
+                    else:
+                        C_sm = _C_ratio(_wavg(et, wt, -1), _wavg(eu, wu, -1))
+                    _plot_C_map(
+                        C_sm,
+                        eta_edges,
+                        pt_edges,
+                        "eta",
+                        "pt",
+                        _halfrange(C_sm),
+                        step,
+                        f"{base_label} (smooth)",
+                        corr_dir,
+                        f"corrC_{step}_etapt{group_tag}{suffix}_smooth",
+                    )
+
+                if step not in ("trigger", "iso"):
+                    continue
+
+                # (pt, uT), eta integrated
+                C = _C_of(nt.sum(0), dt.sum(0), nu.sum(0), du.sum(0))
+                _plot_C_map(
+                    C,
+                    pt_edges,
+                    ut_edges,
+                    "pt",
+                    "genUT",
+                    _halfrange(C),
+                    step,
+                    base_label,
+                    corr_dir,
+                    f"corrC_{step}_ptut{group_tag}{suffix}",
+                )
+                if have_smooth:
+                    C_sm = _C_ratio(_wavg(et, wt, 0), _wavg(eu, wu, 0))
+                    _plot_C_map(
+                        C_sm,
+                        pt_edges,
+                        ut_edges,
+                        "pt",
+                        "genUT",
+                        _halfrange(C_sm),
+                        step,
+                        f"{base_label} (smooth)",
+                        corr_dir,
+                        f"corrC_{step}_ptut{group_tag}{suffix}_smooth",
+                    )
+
+                # (pt, uT) per eta slice, shared color range
+                C_all = _C_of(nt, dt, nu, du)
+                halfrange = _halfrange(C_all)
+                # fully smooth per-eta maps: direct ratio at the native bins
+                C_sm_all = _C_ratio(et, eu) if have_smooth else None
+                halfrange_sm = _halfrange(C_sm_all) if have_smooth else None
+                for i_eta in range(len(eta_edges) - 1):
+                    eta_label = (
+                        rf"${eta_edges[i_eta]:.2f} \leq \eta < "
+                        rf"{eta_edges[i_eta + 1]:.2f}$"
+                    )
+                    _plot_C_map(
+                        C_all[i_eta],
+                        pt_edges,
+                        ut_edges,
+                        "pt",
+                        "genUT",
+                        halfrange,
+                        step,
+                        f"{base_label}, {eta_label}",
+                        ptut_dir,
+                        f"corrC_{step}_ptut_eta{i_eta:02d}{group_tag}{suffix}",
+                    )
+                    if C_sm_all is not None:
+                        _plot_C_map(
+                            C_sm_all[i_eta],
+                            pt_edges,
+                            ut_edges,
+                            "pt",
+                            "genUT",
+                            halfrange_sm,
+                            step,
+                            f"{base_label} (smooth), {eta_label}",
+                            ptut_dir,
+                            f"corrC_{step}_ptut_eta{i_eta:02d}{group_tag}{suffix}_smooth",
+                        )
+
+        # ---- 1D C(pT) per-cell plots ----
+        # idip: per (eta, charge) [native, uT-collapsed]; trigger: per
+        # (eta, charge, uT); iso: per (eta, uT) -- the native cells of the
+        # parameterisation. Raw C as step + error bars per pair; with --smooth
+        # also the fully smooth C curve (ratio of the fitted cell models).
+        if step == "idip":
+            cell_dir = os.path.join(corr_dir, "per_cell")
+            os.makedirs(cell_dir, exist_ok=True)
+            ut_iter = [None]
+        else:
+            ut_iter = list(range(_proc_axis(pairs[0][0], "genUT").size))
+        charge_iter = list(range(charge_ax.size)) if charge_dep else [None]
+        # per-pair raw eff/var on the native grid
+        cell_eff = {}
+        for group, unb_entry in pairs:
+            for key, entry in (("tag", group), ("unb", unb_entry)):
+                num, den, vn, vd, _, _ = _step_num_den(entry, step)
+                if step == "idip":
+                    num, den, vn, vd = (a.sum(axis=-1) for a in (num, den, vn, vd))
+                cell_eff[(group, key)] = _eff_and_var(num, den, vn, vd)
+        eta_edges_c = _proc_axis(pairs[0][0], "eta").edges
+        ut_edges_c = _proc_axis(pairs[0][0], "genUT").edges
+
+        for i_eta in range(len(eta_edges_c) - 1):
+            if step != "idip":
+                cell_dir = os.path.join(corr_dir, "per_cell_ut", f"eta{i_eta:02d}")
+                os.makedirs(cell_dir, exist_ok=True)
+            eta_lo, eta_hi = eta_edges_c[i_eta], eta_edges_c[i_eta + 1]
+            eta_text = f"${eta_lo:+.2f}\\,\\leq\\,\\eta\\,<\\,{eta_hi:+.2f}$"
+            for j_ut in ut_iter:
+                for j_q in charge_iter:
+                    fig, ax = plt.subplots(figsize=(8, 6))
+                    lo, hi = 1.0, 1.0
+                    for group, unb_entry in pairs:
+                        pt_ax_p = _proc_axis(group, "pt")
+                        ys, vs = {}, {}
+                        for key in ("tag", "unb"):
+                            e_, v_ = cell_eff[(group, key)]
+                            if step == "idip":
+                                ys[key], vs[key] = e_[i_eta, :, j_q], v_[i_eta, :, j_q]
+                            elif step == "trigger":
+                                ys[key] = e_[i_eta, :, j_q, j_ut]
+                                vs[key] = v_[i_eta, :, j_q, j_ut]
+                            else:
+                                ys[key], vs[key] = (
+                                    e_[i_eta, :, j_ut],
+                                    v_[i_eta, :, j_ut],
+                                )
+                        C = _safe_ratio_1d(ys["tag"], ys["unb"])
+                        rel2 = _safe_ratio_1d(
+                            vs["tag"], ys["tag"] ** 2
+                        ) + _safe_ratio_1d(vs["unb"], ys["unb"] ** 2)
+                        err = np.sqrt(np.maximum(C**2 * rel2, 0.0))
+                        color = _proc_color(group)
+                        y_draw = np.where(C > 0, C, np.nan)
+                        ax.step(
+                            pt_ax_p.edges,
+                            np.concatenate([y_draw[:1], y_draw]),
+                            where="pre",
+                            color=color,
+                            label=_proc_label(group),
+                        )
+                        ax.errorbar(
+                            pt_ax_p.centers,
+                            y_draw,
+                            yerr=err,
+                            fmt="none",
+                            ecolor=color,
+                            elinewidth=1.0,
+                            capsize=0,
+                        )
+                        if args.smooth:
+                            pt_fine = np.linspace(
+                                pt_ax_p.edges[0], pt_ax_p.edges[-1], 200
+                            )
+                            c_t = _smooth_eval_cell(
+                                group, step, i_eta, j_q, pt_fine, j_ut=j_ut
+                            )
+                            c_u = _smooth_eval_cell(
+                                unb_entry, step, i_eta, j_q, pt_fine, j_ut=j_ut
+                            )
+                            if c_t is not None and c_u is not None:
+                                ax.plot(
+                                    pt_fine,
+                                    c_t / np.maximum(c_u, 1e-9),
+                                    color=color,
+                                    linewidth=1.2,
+                                    alpha=0.85,
+                                )
+                        good = (
+                            (C > 0)
+                            # y-range from the displayed pt window only
+                            & (pt_ax_p.centers >= args.plotPtRange[0])
+                            & (pt_ax_p.centers <= args.plotPtRange[1])
+                        )
+                        if good.any():
+                            lo = min(lo, float((C - err)[good].min()))
+                            hi = max(hi, float((C + err)[good].max()))
+                    margin = max(0.002, 0.2 * (hi - lo))
+                    ax.set_xlabel(r"$p_T^\mu$ [GeV]")
+                    ax.set_xlim(*args.plotPtRange)
+                    ax.set_ylabel(rf"$C$ = eff(T&P) / eff(unbiased) ({step})")
+                    ax.set_ylim(lo - margin, hi + margin)
+                    _draw_unity_line(ax)
+                    ax.legend(loc="upper left", ncol=2, frameon=False)
+                    annot = eta_text
+                    if j_ut is not None:
+                        ut_lo, ut_hi = ut_edges_c[j_ut], ut_edges_c[j_ut + 1]
+                        annot = (
+                            f"${ut_lo:.0f}\\,\\leq\\,u_T\\,<\\,{ut_hi:.0f}$ GeV, "
+                            + annot
+                        )
+                    if j_q is not None:
+                        qkey = int(round(charge_ax.centers[j_q]))
+                        tag, qlabel = charge_tags.get(qkey, (str(qkey), f"q={qkey}"))
+                        annot = f"{qlabel}, {annot}"
+                        suffix = f"_q{tag}"
+                    else:
+                        suffix = ""
+                    ax.text(
+                        0.04,
+                        0.03,
+                        annot,
+                        transform=ax.transAxes,
+                        ha="left",
+                        va="bottom",
+                        fontsize=16,
+                    )
+                    plot_tools.add_decor(ax, "CMS", None, data=False, lumi=None, loc=0)
+                    ut_tag = f"_ut{j_ut:02d}" if j_ut is not None else ""
+                    plot_name = f"corrC_{step}_pt_eta{i_eta:02d}{ut_tag}{suffix}"
+                    plot_tools.save_pdf_and_png(cell_dir, plot_name)
+                    plt.close(fig)
+                    output_tools.write_index_and_log(
+                        cell_dir,
+                        plot_name,
+                        args=args,
+                        analysis_meta_info=input_meta_local,
+                    )
+
+    logger.info(f"Wrote correlation-factor C plots to {corr_dir}")
+
+
 if args.plotdir:
+    make_corrC_plots(args.plotdir)
     make_effMC_plots(args.plotdir)
 
 
@@ -960,6 +1752,17 @@ for process, pd in process_data.items():
     out_name = process.replace(":", "_")
     outfile = f"{args.outpath}/{filename_base}_{out_name}.pkl.lz4"
     output_dict = {"effMC": pd["effMC"], "process": process, "steps": steps}
+    if args.smooth:
+        # effMC above is the smoothed one (what the in-situ helper consumes);
+        # keep the raw one and the fit configuration/coefficients alongside
+        output_dict["effMC_raw"] = pd["effMC_raw"]
+        output_dict["smooth"] = {
+            "n_coeff_pt": args.smoothCoeffPt,
+            "n_coeff_ut": args.smoothCoeffUt,
+            "pt_range": insitu_pt_range,
+            "ut_range": insitu_ut_range,
+            "coeffs": pd["smooth_coeffs"],
+        }
     # Carry over the input histmaker's provenance as file_meta_data, and let
     # write_lz4_pkl_output attach this script's own meta_data (command, git
     # hash, timestamp) so the output is inspectable with

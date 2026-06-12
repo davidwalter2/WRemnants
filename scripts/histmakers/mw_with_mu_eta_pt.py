@@ -416,8 +416,12 @@ axis_uTAngleCosine = hist.axis.Regular(
 # helper reads effMC with the shared convention (make_insitu_effMC.py recombines
 # the 4 categories, the helper looks up effMC via boost-hist axis.index()).
 axes_insitu_effMC, cols_insitu_effMC = muon_efficiencies_insitu.make_insitu_effMC_axes(
-    args.eta[0], args.eta[1], args.eta[2], args.pt[2]
+    args.eta[0], args.eta[1], args.eta[2]
 )
+# effMC probe pt window = the (fixed) effMC axis range (..., 65, 90), wider
+# than the analysis pt cut to give the effMC smoothing high-pt leverage
+effMC_pt_lo = axes_insitu_effMC[1].edges[0]
+effMC_pt_hi = axes_insitu_effMC[1].edges[-1]
 
 # sum those groups up in post processing
 groups_to_aggregate = args.aggregateGroups
@@ -1134,21 +1138,24 @@ def build_graph(df, dataset):
     if args.makeInsituEffMC:
         if not dataset.is_data and not isQCDMC:
             # goodMuons MASK only (nMuons=-1 -> no Sum(goodMuons)==1 filter), so
-            # the probe's ID decision survives even for failID events.
+            # the probe's ID decision survives even for failID events; the pt
+            # window follows the (wider) effMC axis so passID is a pure ID
+            # decision over the full effMC range
             df = muon_selections.select_good_muons(
                 df,
-                template_minpt,
-                template_maxpt,
+                effMC_pt_lo,
+                effMC_pt_hi,
                 nMuons=-1,
                 use_trackerMuons=args.trackerMuons,
                 use_isolation=False,
                 requirePixelHits=args.requirePixelHits,
                 dxybsCut=args.dxybs,
             )
-            # keep probes inside the analysis pt window so passID below reduces
-            # to the muon ID decision (goodMuons also requires this pt range)
+            # keep probes inside the effMC pt window (wider than the analysis
+            # cut) so passID below reduces to the muon ID decision (goodMuons
+            # above uses the same window)
             df = df.Filter(
-                f"probeMuons_pt0 > {template_minpt} && probeMuons_pt0 < {template_maxpt}"
+                f"probeMuons_pt0 > {effMC_pt_lo} && probeMuons_pt0 < {effMC_pt_hi}"
             )
             # unbiased denominator: the probe must be a prompt postFSR gen muon.
             # The cone choice is not critical: tightening to DR < 0.1 (the T&P

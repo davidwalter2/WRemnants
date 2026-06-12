@@ -499,8 +499,12 @@ else:
 # histmaker). The genUT axis is needed for HLT and Iso effMC (sliced/summed
 # appropriately in make_insitu_effMC.py).
 axes_insitu_effMC, cols_insitu_effMC = muon_efficiencies_insitu.make_insitu_effMC_axes(
-    args.eta[0], args.eta[1], args.eta[2], args.pt[2]
+    args.eta[0], args.eta[1], args.eta[2]
 )
+# effMC probe pt window = the (fixed) effMC axis range (..., 65, 90), wider
+# than the analysis pt cut to give the effMC smoothing high-pt leverage
+effMC_pt_lo = axes_insitu_effMC[1].edges[0]
+effMC_pt_hi = axes_insitu_effMC[1].edges[-1]
 
 # Per-cell uT quantile helpers (made once from the pre-step file). Each helper
 # returns a quantile fraction in [0, 1) for the event's recoUT, given the
@@ -1655,6 +1659,15 @@ def build_graph(df, dataset):
             )
         # 1HLT categories: single valid probe (the non-tag leg), scalar fill.
         for _cat, _df in (("failHLT", df_1HLT_passID), ("failID", df_1HLT_failID)):
+            if _cat == "failID":
+                # the tag-based categorization uses the FIT's goodMuons, whose
+                # pt window ends at the analysis cut: an ID-passing probe above
+                # it would be misclassified as failID. Restrict the tag-based
+                # failID fill to the categorization validity range (the other
+                # categories require passID and are bounded automatically); the
+                # effMC axis bins beyond the analysis cut are populated only by
+                # the gen-based (W / Z-unbiased) spectra.
+                _df = _df.Filter(f"probeMuons_pt0 < {args.pt[2]}")
             # clamped uT replaces the last col (genUT), see comment above
             _df = _df.Define(
                 "probeMuons_tnpUT0Clamped",
@@ -1743,14 +1756,16 @@ def build_graph(df, dataset):
                 "GenPart_eta[postfsrMuons],GenPart_phi[postfsrMuons],0.09)"
             )
             d_unb = d_unb.Filter(
-                f"unbProbeMuons_pt0 > {args.pt[1]} && unbProbeMuons_pt0 < {args.pt[2]}"
+                f"unbProbeMuons_pt0 > {effMC_pt_lo} && unbProbeMuons_pt0 < {effMC_pt_hi}"
             )
             # goodMuons MASK only (nMuons=-1 -> no event filter), so the
-            # probe's ID decision survives even for failID events
+            # probe's ID decision survives even for failID events; the pt
+            # window follows the (wider) effMC axis so passID is a pure ID
+            # decision over the full effMC range
             d_unb = muon_selections.select_good_muons(
                 d_unb,
-                args.pt[1],
-                args.pt[2],
+                effMC_pt_lo,
+                effMC_pt_hi,
                 nMuons=-1,
                 use_trackerMuons=args.trackerMuons,
                 use_isolation=False,
