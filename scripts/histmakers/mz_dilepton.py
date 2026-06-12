@@ -1621,9 +1621,16 @@ def build_graph(df, dataset):
             "effProbe2HLT_charge",
             "ROOT::VecOps::RVec<int>{firstMuons_charge0, secondMuons_charge0}",
         )
+        # clamp uT into the flow-less genUT axis window so the (fail-enriched)
+        # tails land in the edge bins instead of dropping, matching the
+        # helper's evaluation-time clamp
         df_2HLT_eff = df_2HLT_eff.Define(
             "effProbe2HLT_uT",
-            "ROOT::VecOps::RVec<float>{firstMuons_tnpUT0, secondMuons_tnpUT0}",
+            "ROOT::VecOps::RVec<float>{"
+            + muon_efficiencies_insitu.insitu_ut_clamp_expr("firstMuons_tnpUT0")
+            + ", "
+            + muon_efficiencies_insitu.insitu_ut_clamp_expr("secondMuons_tnpUT0")
+            + "}",
         )
         for _cat, _mask in (
             ("nominal", "effProbe2HLT_isoMask"),
@@ -1648,11 +1655,20 @@ def build_graph(df, dataset):
             )
         # 1HLT categories: single valid probe (the non-tag leg), scalar fill.
         for _cat, _df in (("failHLT", df_1HLT_passID), ("failID", df_1HLT_failID)):
+            # clamped uT replaces the last col (genUT), see comment above
+            _df = _df.Define(
+                "probeMuons_tnpUT0Clamped",
+                muon_efficiencies_insitu.insitu_ut_clamp_expr("probeMuons_tnpUT0"),
+            )
             results.append(
                 _df.HistoBoost(
                     f"effMCprobe_{_cat}",
                     axes_insitu_effMC,
-                    [*cols_insitu_effMC, "nominal_weight"],
+                    [
+                        *cols_insitu_effMC[:-1],
+                        "probeMuons_tnpUT0Clamped",
+                        "nominal_weight",
+                    ],
                 )
             )
 
@@ -1752,7 +1768,11 @@ def build_graph(df, dataset):
             )
             d_unb = d_unb.Define(
                 "unbProbeMuons_passTrigger0",
-                f"{muon_selections.hlt_string(era)} && wrem::hasTriggerMatch("
+                # NB: parentheses around the HLT bits are essential -- the
+                # string contains "A || B" and && binds tighter than ||, so
+                # without them any probe whose PARTNER fired IsoTkMu24 would
+                # count as triggering
+                f"({muon_selections.hlt_string(era)}) && wrem::hasTriggerMatch("
                 "unbProbeMuons_eta0,unbProbeMuons_phi0,"
                 "TrigObj_eta[goodTrigObjs],TrigObj_phi[goodTrigObjs])",
             )
@@ -1762,6 +1782,11 @@ def build_graph(df, dataset):
             )
             d_unb = muon_selections.define_muon_uT_variable(
                 d_unb, isWorZ, smooth3dsf=True, colNamePrefix="unbProbeMuons"
+            )
+            # clamp uT into the flow-less genUT axis window (see tag-based fills)
+            d_unb = d_unb.Define(
+                "unbProbeMuons_uT0Clamped",
+                muon_efficiencies_insitu.insitu_ut_clamp_expr("unbProbeMuons_uT0"),
             )
             # 0=nominal, 1=failIso, 2=failHLT, 3=failID
             # (matches systematics.insitu_category_index)
@@ -1779,7 +1804,7 @@ def build_graph(df, dataset):
                             "unbProbeMuons_eta0",
                             "unbProbeMuons_pt0",
                             "unbProbeMuons_charge0",
-                            "unbProbeMuons_uT0",
+                            "unbProbeMuons_uT0Clamped",
                             "nominal_weight",
                         ],
                     )

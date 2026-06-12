@@ -73,6 +73,19 @@ def insitu_pt_edges(pt_max):
     return [*edges, last]
 
 
+def insitu_ut_clamp_expr(var):
+    """C++ expression clamping a uT column into the (flow-less) effMC genUT
+    axis window. Without it, out-of-window probes (~1%, fail-enriched 2-3x in
+    trigger/iso) silently drop from the effMC spectra while the C++ helper
+    clamps uT at evaluation time and applies the EDGE-bin effMC to them;
+    clamping at fill time measures the edge bins on exactly the population
+    they are applied to (a <=1e-3 effect on the integrated trigger/iso effMC,
+    none on idip)."""
+    lo = float(insitu_ut_edges[0])
+    hi = float(insitu_ut_edges[-1]) - 1e-3
+    return f"std::min(std::max({var}, {lo}f), {hi}f)"
+
+
 def make_insitu_effMC_axes(n_eta, eta_low, eta_high, pt_max):
     """(axes, cols) of the effMCprobe_* probe spectra: (eta, pt, charge, genUT).
     Shared by the dilepton and single-muon histmakers so the effMC files from

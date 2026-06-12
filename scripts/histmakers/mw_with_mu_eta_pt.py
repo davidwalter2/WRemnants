@@ -1172,7 +1172,7 @@ def build_graph(df, dataset):
             )
             df = df.Define(
                 "probeMuons_passTrigger0",
-                f"{muon_selections.hlt_string(era)} && wrem::hasTriggerMatch("
+                f"({muon_selections.hlt_string(era)}) && wrem::hasTriggerMatch("
                 "probeMuons_eta0,probeMuons_phi0,"
                 "TrigObj_eta[GoodTrigObjs],TrigObj_phi[GoodTrigObjs])",
             )
@@ -1234,12 +1234,23 @@ def build_graph(df, dataset):
                 "probeMuons_passID0 ? (probeMuons_passTrigger0 ? "
                 "(probeMuons_passIso0 ? 0 : 1) : 2) : 3",
             )
+            # clamp uT into the flow-less genUT axis window so the
+            # (fail-enriched) tails land in the edge bins instead of dropping,
+            # matching the helper's evaluation-time clamp
+            df = df.Define(
+                "probeMuons_tnpUT0Clamped",
+                muon_efficiencies_insitu.insitu_ut_clamp_expr("probeMuons_tnpUT0"),
+            )
             for _icat, _cat in enumerate(["nominal", "failIso", "failHLT", "failID"]):
                 results.append(
                     df.Filter(f"probeMuons_effMCcat == {_icat}").HistoBoost(
                         f"effMCprobe_{_cat}",
                         axes_insitu_effMC,
-                        [*cols_insitu_effMC, "nominal_weight"],
+                        [
+                            *cols_insitu_effMC[:-1],
+                            "probeMuons_tnpUT0Clamped",
+                            "nominal_weight",
+                        ],
                     )
                 )
         return results, weightsum
@@ -1275,7 +1286,7 @@ def build_graph(df, dataset):
         hltString = muon_selections.hlt_string(era)
         df = df.Define(
             "passTrigger",
-            f"{hltString} && wrem::hasTriggerMatch(goodMuons_eta0,goodMuons_phi0,TrigObj_eta[GoodTrigObjs],TrigObj_phi[GoodTrigObjs])",
+            f"({hltString}) && wrem::hasTriggerMatch(goodMuons_eta0,goodMuons_phi0,TrigObj_eta[GoodTrigObjs],TrigObj_phi[GoodTrigObjs])",
         )
     elif not args.noTrigger:
         df = muon_selections.apply_triggermatching_muon(
