@@ -22,13 +22,25 @@ data_dir = common.data_dir
 # matching the SMP-23-002 measurement variables (pt^3 x ut^2 polynomials).
 insitu_eff_steps = ["idip", "trigger", "iso"]
 
-# 48-bin probe-eta decorrelation; probe pt window [26, 60] (34 1-GeV bins).
-# ut window [-30, +100] matches the published smoothSF3D_uTm30to100 file.
+# 48-bin probe-eta decorrelation.
 insitu_n_eta = 48
 insitu_n_coeff_pt = 4  # 3rd-order Chebyshev in pt
 insitu_n_coeff_ut = 3  # 2nd-order Chebyshev in ut (HLT, Iso only)
-insitu_pt_range = (26.0, 60.0)
+# Chebyshev x̃ windows shared by ALL analyses (Z dilepton and W single-muon).
+# In a combined fit the same-named coefficient nuisances must mean the same
+# polynomial, so the windows are fixed here and must NOT follow the per-analysis
+# --pt range; the C++ helper clamps pt/ut to the window before the transform
+#   x̃ = 2*(clamp(v) - lo)/(hi - lo) - 1.
+# pt window = the dilepton probe-pt range (the measurement that constrains the
+# coefficients; W probes only populate x̃_pt up to its own pt cut).
+# ut window [-30, +100] matches the published smoothSF3D_uTm30to100 file.
+insitu_pt_range = (26.0, 70.0)
 insitu_ut_range = (-30.0, 100.0)
+# Coarse uT bin edges shared by the genUT axis of the effMC probe spectra (both
+# histmakers) and the dilepton failHLT/failIso recoUT fit axis. Coarsened in the
+# tails because the Z-pT distribution makes |uT| > 20 GeV rare -> avoid empty
+# bins in the high-|uT| corners.
+insitu_ut_edges = [-30, -10, -5, 0, 5, 10, 20, 40, 100]
 # variation step folded into the stored response (units of the unconstrained
 # nuisance: theta_c = delta * n_c). Under the logit parameterisation the
 # per-leg derivatives are bounded in [-1,1], so delta only sets the nuisance
@@ -46,6 +58,47 @@ insitu_step_group = {
     "trigger": "effInsituHLT",
     "iso": "effInsituIso",
 }
+
+
+def insitu_pt_edges(pt_max):
+    """Probe-pt bin edges shared by the dilepton fail-category fit axes and the
+    effMC probe spectra of both histmakers. failID has falling probe-pt stats
+    above ~45 GeV (few/empty bins on a 1 GeV grid at high pt x forward eta):
+    1 GeV bins up to 38 GeV, then coarser toward the analysis upper pt cut
+    ``pt_max`` (the last edge follows the cut so the axis covers all probes).
+    """
+    edges = [26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 40, 42, 45, 50]
+    last = int(round(pt_max))
+    assert last > edges[-1], f"upper pt cut {pt_max} must be above {edges[-1]}"
+    return [*edges, last]
+
+
+def make_insitu_effMC_axes(n_eta, eta_low, eta_high, pt_max):
+    """(axes, cols) of the effMCprobe_* probe spectra: (eta, pt, charge, genUT).
+    Shared by the dilepton and single-muon histmakers so the effMC files from
+    make_insitu_effMC.py follow one convention regardless of which histmaker
+    produced them (the helper looks up effMC via boost-hist axis.index(), so the
+    variable pt axis is safe).
+    """
+    axes = [
+        hist.axis.Regular(
+            int(n_eta), eta_low, eta_high, name="eta", underflow=False, overflow=False
+        ),
+        hist.axis.Variable(
+            insitu_pt_edges(pt_max), name="pt", underflow=False, overflow=False
+        ),
+        hist.axis.Regular(2, -2.0, 2.0, name="charge", underflow=False, overflow=False),
+        hist.axis.Variable(
+            insitu_ut_edges, name="genUT", underflow=False, overflow=False
+        ),
+    ]
+    cols = [
+        "probeMuons_eta0",
+        "probeMuons_pt0",
+        "probeMuons_charge0",
+        "probeMuons_tnpUT0",
+    ]
+    return axes, cols
 
 
 def _build_effMC_hist(h_in, axes_spec, name):
@@ -258,14 +311,17 @@ def make_muon_insitu_efficiency_helper(
     effMCFile,
     n_coeff_pt=insitu_n_coeff_pt,
     n_coeff_ut=insitu_n_coeff_ut,
-    pt_range=insitu_pt_range,
-    ut_range=insitu_ut_range,
     delta=insitu_delta,
     effMC_max=insitu_effMC_max,
     single_leg=False,
     central_sf_file=None,
 ):
     """Build the RDF helpers for the in-situ efficiency method.
+
+    The Chebyshev x̃ windows are deliberately not parameters: they come from the
+    module-level insitu_pt_range / insitu_ut_range so every analysis shares the
+    same transform (required to correlate the coefficient nuisances in a
+    combined fit).
 
     The number of eta bins is inferred from the effMC histograms so it follows
     the histmaker --eta binning automatically. Returns
@@ -305,10 +361,10 @@ def make_muon_insitu_efficiency_helper(
             ROOT.std.move(ip),
             ROOT.std.move(tp),
             ROOT.std.move(sp),
-            pt_range[0],
-            pt_range[1],
-            ut_range[0],
-            ut_range[1],
+            insitu_pt_range[0],
+            insitu_pt_range[1],
+            insitu_ut_range[0],
+            insitu_ut_range[1],
             delta,
             effMC_max,
             theta_vec,
@@ -343,6 +399,40 @@ def make_muon_insitu_efficiency_helper(
         f"Chebyshev coefficients "
         f"(eta={n_eta}, order_pt={n_coeff_pt - 1}, order_ut={n_coeff_ut - 1}; "
         f"idip={n_id}, trigger={n_hlt}, iso={n_iso_p}); "
+        f"x̃ windows pt={insitu_pt_range}, ut={insitu_ut_range}; "
         f"central theta {'from ' + central_sf_file if central_sf_file else '= 0'}"
     )
+    return helper, central_helper, labels
+
+
+def setup_muon_insitu_helpers(
+    effMC_file, central_sf_file, make_effMC, single_leg=False
+):
+    """One-stop in-situ setup shared by the histmakers: validate the CLI
+    combination and build ``(tensor_helper, central_helper, labels)``, or
+    ``(None, None, None)`` when the method is not enabled (no effMC file —
+    e.g. the --makeInsituEffMC pre-step that produces it).
+
+    The in-situ central reweight folds W(theta_central) into nominal_weight,
+    which also feeds the effMCprobe_* spectra. effMC must stay
+    iteration-independent, so the effMC pre-step and an iteration reweight
+    cannot run together.
+    """
+    if make_effMC and central_sf_file is not None:
+        raise ValueError(
+            "--makeInsituEffMC and --insituSFFile are mutually exclusive: the "
+            "central reweight would distort the (iteration-independent) effMC. "
+            "Compute effMC at iteration 0 (no --insituSFFile), then reuse it "
+            "for all iterations."
+        )
+    if effMC_file is None:
+        return None, None, None
+    helper, central_helper, labels = make_muon_insitu_efficiency_helper(
+        effMC_file,
+        single_leg=single_leg,
+        central_sf_file=central_sf_file,
+    )
+    logger.info(f"In-situ effMC file: {effMC_file}")
+    if central_sf_file is not None:
+        logger.info(f"In-situ central SF file (iteration): {central_sf_file}")
     return helper, central_helper, labels

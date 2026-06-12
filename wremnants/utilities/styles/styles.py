@@ -755,8 +755,8 @@ impact_labels.update(
 # orders T_k(pT) [T_m(uT)].
 _insitu_n_eta = 48
 _insitu_charge_labels = {
-    "minus": "<i>q</i><sup>−</sup>",
-    "plus": "<i>q</i><sup>+</sup>",
+    "minus": "-",  # "<i>q</i><sup>−</sup>",
+    "plus": "+",  # "<i>q</i><sup>+</sup>",
 }
 _insitu_Tpt = "<i>T</i><sub>{k}</sub>(<i>p</i><sub>T</sub>)"
 _insitu_Tut = "<i>T</i><sub>{m}</sub>(<i>u</i><sub>T</sub>)"
@@ -765,7 +765,7 @@ _insitu_Tut = "<i>T</i><sub>{m}</sub>(<i>u</i><sub>T</sub>)"
 impact_labels.update(
     {
         f"effInsituID_eta{b}_q{q}_cPt{k}": (
-            f"<i>ε</i><sup>ID</sup> η<sub>{b}</sub> {qlab} " + _insitu_Tpt.format(k=k)
+            f"<i>ε</i><sup>ID</sup><sub>{b}{qlab}</sub> " + _insitu_Tpt.format(k=k)
         )
         for b in range(_insitu_n_eta)
         for q, qlab in _insitu_charge_labels.items()
@@ -777,7 +777,7 @@ impact_labels.update(
 impact_labels.update(
     {
         f"effInsituHLT_eta{b}_q{q}_cPt{k}_cUt{m}": (
-            f"<i>ε</i><sup>trig</sup> η<sub>{b}</sub> {qlab} "
+            f"<i>ε</i><sup>trig</sup><sub>{b}{qlab}</sub>"
             + _insitu_Tpt.format(k=k)
             + _insitu_Tut.format(m=m)
         )
@@ -792,7 +792,7 @@ impact_labels.update(
 impact_labels.update(
     {
         f"effInsituIso_eta{b}_cPt{k}_cUt{m}": (
-            f"<i>ε</i><sup>iso</sup> η<sub>{b}</sub> "
+            f"<i>ε</i><sup>iso</sup><sub>{b}</sub> "
             + _insitu_Tpt.format(k=k)
             + _insitu_Tut.format(m=m)
         )

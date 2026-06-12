@@ -12,6 +12,7 @@ from wremnants.production.muon_efficiencies_insitu import (
     insitu_n_coeff_pt,
     insitu_n_coeff_ut,
     insitu_parameter_labels,
+    insitu_pt_range,
     insitu_ut_range,
     load_insitu_central,
     make_muon_insitu_effMC_helper,
@@ -335,8 +336,9 @@ def main():
         "--ptRange",
         type=float,
         nargs=2,
-        default=[26.0, 70.0],
-        help="Chebyshev pt window used in production (= --pt min max)",
+        default=list(insitu_pt_range),
+        help="Chebyshev pt window used in production "
+        "(default: the central insitu_pt_range)",
     )
     p.add_argument(
         "--utSlices",

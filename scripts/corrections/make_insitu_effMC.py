@@ -36,8 +36,10 @@ hep.style.use(hep.style.ROOT)
 #
 # One output pkl is written per process: insitu_effMC_<process>[_<postfix>].pkl.lz4.
 # Diagnostic plots overlay all listed processes for a side-by-side comparison.
-# W processes (Wmunu / Wtaunu) live in a separate single-muon histmaker output;
-# multi-input-file support will be added when those are wired in.
+# Multiple input files may be given (e.g. the dilepton output for Zmumu and the
+# single-muon output for Wmunu); each process is taken from the first input
+# that provides its probe spectra. The pT binning may differ between inputs
+# (axes are kept per process), but eta/charge/genUT must match.
 
 
 # Color and label palette for the diagnostic-plot overlay across processes.
@@ -59,7 +61,15 @@ PROCESS_LABELS = {
 }
 
 parser = argparse.ArgumentParser()
-parser.add_argument("-i", "--inputFile", type=str, required=True)
+parser.add_argument(
+    "-i",
+    "--inputFile",
+    type=str,
+    nargs="+",
+    required=True,
+    help="Histmaker output file(s) with the effMCprobe spectra. Each requested "
+    "process is read from the first file that provides it.",
+)
 parser.add_argument("--outpath", type=str, default="./")
 parser.add_argument(
     "-p", "--postfix", type=str, help="Postfix for output file names", default=None
@@ -75,9 +85,12 @@ parser.add_argument(
     type=str,
     nargs="+",
     default=["Zmumu"],
-    help="Process group(s) to measure effMC for. One output pkl per process; "
-    "the diagnostic plots overlay all listed processes. Each must be a "
-    "datagroup present in --inputFile (e.g. Zmumu, Ztautau).",
+    help="Process group(s) to measure effMC for. One output pkl per entry; "
+    "the diagnostic plots overlay all listed entries. Each must be a "
+    "datagroup present in --inputFile (e.g. Zmumu, Ztautau). An entry "
+    "'<group>:unbiased' makes an additional curve/pkl from the tag-unbiased "
+    "probe spectra of the same group, so tag-based and tag-unbiased can be "
+    "overlaid in one go (e.g. --process Zmumu Zmumu:unbiased Wmunu).",
 )
 parser.add_argument(
     "--tagAndProbeDir",
@@ -89,6 +102,15 @@ parser.add_argument(
     "eff-vs-pT plots overlay the T&P EffMC2D and EffData2D as data points "
     "with stat error bars.",
 )
+parser.add_argument(
+    "--unbiased",
+    action="store_true",
+    help="Use the tag-unbiased probe spectra "
+    "(effMCprobeUnbiased_{cat}_{minus,plus}, summed over the two charge legs) "
+    "instead of the tag-based effMCprobe_*. Processes whose input lacks them "
+    "fall back to effMCprobe_* with an info message (the single-muon histmaker "
+    "output is tag-unbiased by construction).",
+)
 parser.add_argument("--debug", action="store_true", help="Print debug output")
 args = parser.parse_args()
 
@@ -97,21 +119,82 @@ logger = logging.setup_logger("make_insitu_effMC", 4 if args.debug else 3)
 categories = ["nominal", "failIso", "failHLT", "failID"]
 steps = ["idip", "trigger", "iso"]
 
+
+def _parse_process_entry(entry):
+    """--process entries are '<group>' or '<group>:unbiased'. The latter makes
+    a separate curve/pkl from the tag-unbiased probe spectra of the same
+    datagroup, so biased and unbiased can be overlaid in one invocation
+    (e.g. --process Zmumu Zmumu:unbiased Wmunu)."""
+    group, _, variant = entry.partition(":")
+    if variant not in ("", "unbiased"):
+        raise ValueError(
+            f"Unknown variant '{variant}' in process entry '{entry}' "
+            "(supported: '<group>' or '<group>:unbiased')"
+        )
+    return group, variant == "unbiased"
+
+
 # Both the dilepton (z_dilepton) and single-muon (w_mass) histmakers emit the
 # same effMCprobe_{nominal,failIso,failHLT,failID} probe spectra (eta, pt,
 # charge, genUT), so the per-step recombination below is identical for both.
 supported_modes = ("z_dilepton", "w_mass")
-datagroups = Datagroups(args.inputFile)
-if datagroups.mode not in supported_modes:
-    raise ValueError(
-        f"Input mode '{datagroups.mode}' not supported; expected the output of "
-        f"the dilepton or single-muon histmaker (one of {supported_modes})"
-    )
 
-for cat in categories:
-    datagroups.loadHistsForDatagroups(f"effMCprobe_{cat}", syst="")
+# Map each requested process to the first input file that provides its probe
+# spectra (group present with members). Each input gets its own Datagroups, so
+# processes from different histmakers (e.g. Zmumu from the dilepton output,
+# Wmunu from the single-muon output) can be overlaid in one go.
+process_source = {}  # process -> (Datagroups, input file path)
+probe_names = {}  # process -> {category: [hist names whose sum is the spectrum]}
 
-groups = datagroups.groups
+
+def _probe_hist_names(datagroups, process, cat):
+    """Histogram name(s) whose sum gives the probe spectrum of `cat`."""
+    group, unbiased = _parse_process_entry(process)
+    if args.unbiased or unbiased:
+        names = [
+            f"effMCprobeUnbiased_{cat}_minus",
+            f"effMCprobeUnbiased_{cat}_plus",
+        ]
+        member = datagroups.groups[group].members[0].name
+        if all(n in datagroups.results[member]["output"] for n in names):
+            return names
+        if cat == categories[0]:
+            logger.info(
+                f"{process}: no tag-unbiased probe spectra in input, falling "
+                "back to effMCprobe_* (already tag-unbiased for the "
+                "single-muon histmaker output)"
+            )
+    return [f"effMCprobe_{cat}"]
+
+
+for input_file in args.inputFile:
+    datagroups = Datagroups(input_file)
+    if datagroups.mode not in supported_modes:
+        raise ValueError(
+            f"Input mode '{datagroups.mode}' of {input_file} not supported; "
+            f"expected the output of the dilepton or single-muon histmaker "
+            f"(one of {supported_modes})"
+        )
+    wanted = [
+        p
+        for p in args.process
+        if p not in process_source
+        and _parse_process_entry(p)[0] in datagroups.groups
+        and datagroups.groups[_parse_process_entry(p)[0]].members
+    ]
+    if not wanted:
+        logger.warning(f"No requested process provided by {input_file}; skipping")
+        continue
+    for p in wanted:
+        group = _parse_process_entry(p)[0]
+        probe_names[p] = {
+            cat: _probe_hist_names(datagroups, p, cat) for cat in categories
+        }
+        for names in probe_names[p].values():
+            for name in names:
+                datagroups.loadHistsForDatagroups(name, syst="", procsToRead=[group])
+        process_source[p] = (datagroups, input_file)
+        logger.info(f"Reading process '{p}' from {input_file}")
 
 
 def _ratio(num, den):
@@ -147,7 +230,7 @@ def _eff_and_var(num, den, var_num, var_den):
     return eff, var_eff
 
 
-def _ylim_from_arr(arr, var=None, margin=0.02):
+def _ylim_from_arr(arr, var=None, margin_up=0.03, margin_down=0.01):
     """Adaptive y-axis range for an efficiency array.
 
     ymin = max(0, min(eff - err) - margin) over positive cells   (lower bound
@@ -161,7 +244,7 @@ def _ylim_from_arr(arr, var=None, margin=0.02):
     by matplotlib at ymax; the dashed unity line at y=1 is always inside the
     visible range. Fallback (no positive entries): (0, 1+margin).
     """
-    ymax_cap = 1.0 + margin
+    ymax_cap = 1.0 + margin_up
     positive = arr > 0
     if not positive.any():
         return 0.0, ymax_cap
@@ -170,7 +253,7 @@ def _ylim_from_arr(arr, var=None, margin=0.02):
     else:
         err = np.sqrt(np.maximum(var, 0.0))
         lo = float((arr - err)[positive].min())
-    return max(0.0, float(lo) - margin), ymax_cap
+    return max(0.0, float(lo) - margin_down), ymax_cap
 
 
 def _draw_unity_line(ax):
@@ -191,7 +274,19 @@ def compute_effMC(process):
         eff_etapt : {step: ndarray}    -- uT-integrated eff for per-cell plots
                     shapes: (eta, pt, charge) for idip/trigger; (eta, pt) for iso
     """
-    h = {cat: groups[process].hists[f"effMCprobe_{cat}"] for cat in categories}
+    src_dg, _ = process_source[process]
+    group = _parse_process_entry(process)[0]
+
+    def _probe_hist(cat):
+        # sum of the configured spectra (one tag-based hist, or the two
+        # charge legs of the tag-unbiased spectra)
+        hists = [src_dg.groups[group].hists[n] for n in probe_names[process][cat]]
+        out = hists[0]
+        for x in hists[1:]:
+            out = out + x
+        return out
+
+    h = {cat: _probe_hist(cat) for cat in categories}
 
     ref_axes = list(h["nominal"].axes)
     axis_names = tuple(a.name for a in ref_axes)
@@ -306,10 +401,9 @@ def compute_effMC(process):
 # Compute effMC for every requested process
 process_data = {}
 for process in args.process:
-    if process not in groups:
+    if process not in process_source:
         logger.warning(
-            f"Process group '{process}' not in input; skipping "
-            f"(available: {list(groups.keys())})"
+            f"Process group '{process}' not provided by any input file; skipping"
         )
         continue
     process_data[process] = compute_effMC(process)
@@ -337,9 +431,29 @@ if not process_data:
         f"None of the requested processes {args.process} were found in input"
     )
 
-# Reference axes (assumed consistent across processes — same histmaker output).
+# Reference axes from the first process. Different inputs may use different pT
+# binnings (e.g. single-muon vs dilepton acceptance), so pT is handled per
+# process in the plots; eta/charge/genUT must be identical across processes for
+# the overlay cells to line up.
 ref_axes = process_data[next(iter(process_data))]["axes"]
 eta_ax, pt_ax, charge_ax, ut_ax = ref_axes
+for process, pd in process_data.items():
+    p_eta, p_pt, p_charge, p_ut = pd["axes"]
+    for ref_a, p_a in ((eta_ax, p_eta), (charge_ax, p_charge), (ut_ax, p_ut)):
+        if not np.array_equal(ref_a.edges, p_a.edges):
+            raise ValueError(
+                f"Axis '{ref_a.name}' of process '{process}' does not match the "
+                f"reference binning; only the pT axis may differ across inputs"
+            )
+
+
+def _proc_axis(process, name):
+    """The named input axis (eta/pt/charge/genUT) of one process. Only pT may
+    differ across processes; the others are validated identical above."""
+    for a in process_data[process]["axes"]:
+        if a.name == name:
+            return a
+    raise KeyError(name)
 
 
 def _step_num_den(process, step):
@@ -400,11 +514,23 @@ def _project_eff(num, den, var_num, var_den, ax_idx, q_idx=None):
 
 
 def _proc_color(process):
-    return PROCESS_COLORS.get(process)
+    if process in PROCESS_COLORS:
+        return PROCESS_COLORS[process]
+    return PROCESS_COLORS.get(_parse_process_entry(process)[0])
 
 
 def _proc_label(process):
-    return PROCESS_LABELS.get(process, process)
+    if process in PROCESS_LABELS:
+        return PROCESS_LABELS[process]
+    group, unbiased = _parse_process_entry(process)
+    base = PROCESS_LABELS.get(group, group)
+    return f"{base} (tag-unbiased)" if unbiased else base
+
+
+def _proc_linestyle(process):
+    # dashed for the tag-unbiased variant so it is distinguishable from the
+    # tag-based curve of the same process (same color)
+    return "--" if _parse_process_entry(process)[1] else "-"
 
 
 # step -> (filename charge token); idip/trigger are charge-split, iso is "both".
@@ -480,21 +606,28 @@ def make_effMC_plots(plotdir):
             per axis (iso). One curve per process, coloured by process.
 
         <plotdir>/<step>/per_cell/effMC_<step>_pt_eta<i>[_q<tag>].{pdf,png}
-            eff(pT) at a fixed eta (and charge), one curve per process.
+            eff(pT) at a fixed eta (and charge), uT integrated, one curve per
+            process.
+
+        <plotdir>/<step>/per_cell_ut/eta<i>/effMC_<step>_pt_eta<i>_ut<j>[_q<tag>].{pdf,png}
+            eff(pT) at a fixed (eta, uT) cell (and charge), one curve per
+            process. Only for the uT-dependent steps (trigger, iso); these are
+            the cells entering the (pT, uT) parameterisation. No T&P overlay
+            (the external T&P efficiencies are uT-integrated).
 
     Per-step shared y-axis range across (cells × processes × charges) so the
     plots are directly comparable. Dashed unity line on every figure.
     """
     outdir = output_tools.make_plot_dir(*plotdir.rsplit("/", 1), eoscp=args.eoscp)
-    # Nest the input file's metadata under its basename so write_logfile's
+    # Nest each input file's metadata under its basename so write_logfile's
     # `{**info, **meta_info}` merge does *not* clobber this script's own
     # command/time/args/git_hash entries -- same pattern as make_theory_corr.py.
-    input_meta_raw = base_io.get_metadata(args.inputFile)
-    input_meta_local = (
-        {os.path.basename(args.inputFile): input_meta_raw} if input_meta_raw else {}
-    )
+    input_meta_local = {}
+    for input_file in args.inputFile:
+        meta = base_io.get_metadata(input_file)
+        if meta:
+            input_meta_local[os.path.basename(input_file)] = meta
 
-    axis_objs = {"eta": eta_ax, "pt": pt_ax, "genUT": ut_ax}
     axis_xlabels = {
         "eta": r"$\eta_\mu$",
         "pt": r"$p_T^\mu$ [GeV]",
@@ -522,7 +655,6 @@ def make_effMC_plots(plotdir):
         for axis_name in _step_proj_axes(step):
             ax_idx = axis_names.index(axis_name)
             q_idx = axis_names.index("charge") if charge_dep else None
-            x_ax = axis_objs[axis_name]
 
             charge_iter = list(range(charge_ax.size)) if charge_dep else [None]
             for j_q in charge_iter:
@@ -548,8 +680,8 @@ def make_effMC_plots(plotdir):
                 )
 
                 fig, ax = plt.subplots(figsize=(8, 6))
-                bin_centers = x_ax.centers
                 for process in procs_present:
+                    x_ax = _proc_axis(process, axis_name)
                     y = per_proc_eff[process]
                     err = np.sqrt(np.maximum(per_proc_var[process], 0.0))
                     color = _proc_color(process)
@@ -558,10 +690,11 @@ def make_effMC_plots(plotdir):
                         np.concatenate([y[:1], y]),
                         where="pre",
                         color=color,
+                        linestyle=_proc_linestyle(process),
                         label=_proc_label(process),
                     )
                     ax.errorbar(
-                        bin_centers,
+                        x_ax.centers,
                         y,
                         yerr=err,
                         fmt="none",
@@ -573,7 +706,7 @@ def make_effMC_plots(plotdir):
                 ax.set_ylabel(f"MC efficiency ({step})")
                 ax.set_ylim(ymin, ymax)
                 _draw_unity_line(ax)
-                ax.legend(loc="best", frameon=False)
+                ax.legend(loc="upper left", ncol=2, frameon=False)
 
                 if j_q is not None:
                     qkey = int(round(charge_ax.centers[j_q]))
@@ -591,9 +724,7 @@ def make_effMC_plots(plotdir):
                 else:
                     suffix = ""
 
-                plot_tools.add_decor(
-                    ax, "CMS", "Simulation", data=False, lumi=None, loc=0
-                )
+                plot_tools.add_decor(ax, "CMS", None, data=False, lumi=None, loc=0)
                 plot_name = f"effMC_{step}_proj_{axis_name}{suffix}"
                 plot_tools.save_pdf_and_png(step_dir, plot_name)
                 plt.close(fig)
@@ -637,8 +768,6 @@ def make_effMC_plots(plotdir):
                     ylim_vars = np.concatenate([ylim_vars, (err_tnp**2).ravel()])
         ymin, ymax = _ylim_from_arr(ylim_vals, ylim_vars)
 
-        pt_centers = pt_ax.centers
-
         for i_eta in range(eta_ax.size):
             eta_lo, eta_hi = eta_ax.edges[i_eta], eta_ax.edges[i_eta + 1]
             eta_text = f"${eta_lo:+.2f}\\,\\leq\\,\\eta\\,<\\,{eta_hi:+.2f}$"
@@ -646,6 +775,7 @@ def make_effMC_plots(plotdir):
             for j_q in cell_iter:
                 fig, ax = plt.subplots(figsize=(8, 6))
                 for process in procs_present:
+                    pt_ax_p = _proc_axis(process, "pt")
                     eff_arr = process_data[process]["eff_etapt"][step]
                     var_arr = process_data[process]["var_etapt"][step]
                     if j_q is not None:
@@ -657,14 +787,15 @@ def make_effMC_plots(plotdir):
                     err = np.sqrt(np.maximum(v, 0.0))
                     color = _proc_color(process)
                     ax.step(
-                        pt_ax.edges,
+                        pt_ax_p.edges,
                         np.concatenate([y[:1], y]),
                         where="pre",
                         color=color,
+                        linestyle=_proc_linestyle(process),
                         label=_proc_label(process),
                     )
                     ax.errorbar(
-                        pt_centers,
+                        pt_ax_p.centers,
                         y,
                         yerr=err,
                         fmt="none",
@@ -675,7 +806,7 @@ def make_effMC_plots(plotdir):
                 if j_q is not None:
                     qkey = int(round(charge_ax.centers[j_q]))
                     tag, qlabel = charge_tags.get(qkey, (str(qkey), f"q={qkey}"))
-                    annot = f"{eta_text}\n{qlabel}"
+                    annot = f"{qlabel}, {eta_text}"
                     suffix = f"_q{tag}"
                 else:
                     tag = "both"
@@ -698,7 +829,7 @@ def make_effMC_plots(plotdir):
                         )
                 ax.text(
                     0.04,
-                    0.06,
+                    0.03,
                     annot,
                     transform=ax.transAxes,
                     ha="left",
@@ -709,10 +840,8 @@ def make_effMC_plots(plotdir):
                 ax.set_ylabel(f"MC efficiency ({step})")
                 ax.set_ylim(ymin, ymax)
                 _draw_unity_line(ax)
-                ax.legend(loc="best", frameon=False)
-                plot_tools.add_decor(
-                    ax, "CMS", "Simulation", data=False, lumi=None, loc=0
-                )
+                ax.legend(loc="upper left", ncol=2, frameon=False)
+                plot_tools.add_decor(ax, "CMS", None, data=False, lumi=None, loc=0)
                 plot_name = f"effMC_{step}_pt_eta{i_eta:02d}{suffix}"
                 plot_tools.save_pdf_and_png(per_cell_dir, plot_name)
                 plt.close(fig)
@@ -723,6 +852,92 @@ def make_effMC_plots(plotdir):
                     analysis_meta_info=input_meta_local,
                 )
 
+        # ---- per-(eta, uT, [q]) eff(pT) cells (uT-dependent steps only) ----
+        # These are the cells that enter the (pT, uT) parameterisation. One
+        # subfolder per eta bin, one figure per uT slice (× charge for the
+        # charge-dependent steps). No T&P overlay: the external T&P
+        # efficiencies are uT-integrated and would not be comparable.
+        if step == "idip":
+            continue
+
+        eff_ut, var_ut = {}, {}
+        for process in procs_present:
+            num, den, var_num, var_den, _, _ = _step_num_den(process, step)
+            eff_ut[process], var_ut[process] = _eff_and_var(num, den, var_num, var_den)
+
+        ymin, ymax = _ylim_from_arr(eff_ut[ref_proc], var_ut[ref_proc])
+
+        for i_eta in range(eta_ax.size):
+            eta_dir = os.path.join(step_dir, "per_cell_ut", f"eta{i_eta:02d}")
+            os.makedirs(eta_dir, exist_ok=True)
+            eta_lo, eta_hi = eta_ax.edges[i_eta], eta_ax.edges[i_eta + 1]
+            eta_text = f"${eta_lo:+.2f}\\,\\leq\\,\\eta\\,<\\,{eta_hi:+.2f}$"
+            for j_ut in range(ut_ax.size):
+                ut_lo, ut_hi = ut_ax.edges[j_ut], ut_ax.edges[j_ut + 1]
+                ut_text = f"${ut_lo:.0f}\\,\\leq\\,u_T\\,<\\,{ut_hi:.0f}$ GeV"
+                cell_iter = range(charge_ax.size) if charge_dep else [None]
+                for j_q in cell_iter:
+                    fig, ax = plt.subplots(figsize=(8, 6))
+                    for process in procs_present:
+                        pt_ax_p = _proc_axis(process, "pt")
+                        if j_q is not None:
+                            y = eff_ut[process][i_eta, :, j_q, j_ut]
+                            v = var_ut[process][i_eta, :, j_q, j_ut]
+                        else:
+                            y = eff_ut[process][i_eta, :, j_ut]
+                            v = var_ut[process][i_eta, :, j_ut]
+                        err = np.sqrt(np.maximum(v, 0.0))
+                        color = _proc_color(process)
+                        ax.step(
+                            pt_ax_p.edges,
+                            np.concatenate([y[:1], y]),
+                            where="pre",
+                            color=color,
+                            linestyle=_proc_linestyle(process),
+                            label=_proc_label(process),
+                        )
+                        ax.errorbar(
+                            pt_ax_p.centers,
+                            y,
+                            yerr=err,
+                            fmt="none",
+                            ecolor=color,
+                            elinewidth=1.0,
+                            capsize=0,
+                        )
+                    if j_q is not None:
+                        qkey = int(round(charge_ax.centers[j_q]))
+                        tag, qlabel = charge_tags.get(qkey, (str(qkey), f"q={qkey}"))
+                        annot = f"{qlabel}, {ut_text}, {eta_text}"
+                        suffix = f"_q{tag}"
+                    else:
+                        annot = f"{ut_text}, {eta_text}"
+                        suffix = ""
+                    ax.text(
+                        0.04,
+                        0.03,
+                        annot,
+                        transform=ax.transAxes,
+                        ha="left",
+                        va="bottom",
+                        fontsize=18,
+                    )
+                    ax.set_xlabel(r"$p_T^\mu$ [GeV]")
+                    ax.set_ylabel(f"MC efficiency ({step})")
+                    ax.set_ylim(ymin, ymax)
+                    _draw_unity_line(ax)
+                    ax.legend(loc="upper left", ncol=2, frameon=False)
+                    plot_tools.add_decor(ax, "CMS", None, data=False, lumi=None, loc=0)
+                    plot_name = f"effMC_{step}_pt_eta{i_eta:02d}_ut{j_ut:02d}{suffix}"
+                    plot_tools.save_pdf_and_png(eta_dir, plot_name)
+                    plt.close(fig)
+                    output_tools.write_index_and_log(
+                        eta_dir,
+                        plot_name,
+                        args=args,
+                        analysis_meta_info=input_meta_local,
+                    )
+
     logger.info(f"Wrote effMC plots to {outdir}")
     if output_tools.is_eosuser_path(plotdir) and args.eoscp:
         output_tools.copy_to_eos(outdir, plotdir)
@@ -732,13 +947,18 @@ if args.plotdir:
     make_effMC_plots(args.plotdir)
 
 
-# Write one pkl per process.
+# Write one pkl per process, carrying the provenance of its own source file.
 filename_base = "insitu_effMC"
+if args.unbiased:
+    filename_base += "_unbiased"
 if args.postfix:
     filename_base += f"_{args.postfix}"
-input_meta = base_io.get_metadata(args.inputFile)
 for process, pd in process_data.items():
-    outfile = f"{args.outpath}/{filename_base}_{process}.pkl.lz4"
+    _, source_file = process_source[process]
+    input_meta = base_io.get_metadata(source_file)
+    # 'Zmumu:unbiased' -> 'Zmumu_unbiased' (filesystem/key friendly)
+    out_name = process.replace(":", "_")
+    outfile = f"{args.outpath}/{filename_base}_{out_name}.pkl.lz4"
     output_dict = {"effMC": pd["effMC"], "process": process, "steps": steps}
     # Carry over the input histmaker's provenance as file_meta_data, and let
     # write_lz4_pkl_output attach this script's own meta_data (command, git
@@ -746,7 +966,7 @@ for process, pd in process_data.items():
     # scripts/inspect/print_command.py.
     output_tools.write_lz4_pkl_output(
         outfile,
-        process,
+        out_name,
         output_dict,
         common.base_dir,
         args,

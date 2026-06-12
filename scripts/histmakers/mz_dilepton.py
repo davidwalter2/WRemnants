@@ -13,6 +13,7 @@ import ROOT
 
 import narf
 from wremnants.production import (
+    generator_level_definitions,
     muon_calibration,
     muon_efficiencies_binned,
     muon_efficiencies_insitu,
@@ -46,6 +47,19 @@ parser.add_argument(
     "--useTheoryAgnosticBinning",
     action="store_true",
     help="Use theory agnostic binning (coarser) to produce the results",
+)
+parser.add_argument(
+    "--useDileptonTriggerSelection",
+    action="store_true",
+    help="Use dilepton trigger selection (default uses the Wlike one, with one triggering muon and odd/even event selection to define its charge, staying agnostic to the other). Always active in the in-situ efficiency mode.",
+)
+parser.add_argument(
+    "--muonIsolation",
+    type=int,
+    nargs=2,
+    default=[1, 1],
+    choices=[-1, 0, 1],
+    help="Apply isolation cut to triggering and not-triggering muon (in this order): -1/1 for failing/passing isolation, 0 for skipping it. If using --useDileptonTriggerSelection, then the sorting is based on the muon charge as -/+. Not supported in the in-situ efficiency mode.",
 )
 parser.add_argument(
     "--insituEffMCFile",
@@ -161,7 +175,41 @@ logger = logging.setup_logger(__file__, args.verbose, args.noColorLogger)
 if args.dxybsVeto > 0 and args.dxybsVeto < args.dxybs:
     raise ValueError("When using together '--dxybsVeto X --dxybs Y' it must be X > Y.")
 
-thisAnalysis = ROOT.wrem.AnalysisType.Dilepton
+# In-situ muon efficiency mode (ID/HLT/Iso floated as Chebyshev coefficients,
+# external SF reduced to reco+tracking, 4 fit categories) is implied by its
+# inputs; otherwise the classic external tag-and-probe SFs are used.
+insituMode = args.insituEffMCFile is not None or args.makeInsituEffMC
+if insituMode and not args.useDileptonTriggerSelection:
+    logger.info("In-situ efficiency mode: forcing the dilepton trigger selection")
+useDileptonTriggerSelection = args.useDileptonTriggerSelection or insituMode
+
+if not insituMode:
+    for opt, val in (
+        ("--insituSFFile", args.insituSFFile),
+        ("--utQuantileFile", args.utQuantileFile),
+        ("--makeUTQuantileHists", args.makeUTQuantileHists),
+    ):
+        if val:
+            raise ValueError(
+                f"{opt} requires the in-situ efficiency mode "
+                "(--insituEffMCFile or --makeInsituEffMC)"
+            )
+else:
+    if args.muonIsolation != [1, 1]:
+        raise ValueError(
+            "--muonIsolation is not supported in the in-situ efficiency mode "
+            "(isolation defines the fit categories)"
+        )
+    if args.binnedScaleFactors:
+        raise ValueError(
+            "--binnedScaleFactors is not supported in the in-situ efficiency mode"
+        )
+
+thisAnalysis = (
+    ROOT.wrem.AnalysisType.Dilepton
+    if useDileptonTriggerSelection
+    else ROOT.wrem.AnalysisType.Wlike
+)
 
 isoBranch = muon_selections.getIsoBranch(args.isolationDefinition)
 era = args.era
@@ -346,56 +394,35 @@ auxiliary_gen_axes = [
     "ewLogDeltaM",  # ew variables
 ]
 
-# failID has falling probe-pt stats above ~45 GeV (few/empty bins on the 1 GeV grid
-# at high pt × forward eta). Use a variable-width pt axis: 1 GeV up to 38 GeV, then
-# coarser bins toward the configured upper pt cut args.pt[2] (last edge follows the
-# cut, so --pt 44 26 70 widens the top bin to [50, 70]; args.pt[2] == 60 reproduces
-# the original axis). This same axis is reused for the in-situ effMC grid
-# (axes_insitu_effMC) so effMC and the fit share binning; the Chebyshev x̃ window is
-# set separately from (args.pt[1], args.pt[2]).
+# Variable-width probe-pt axis for the failID/failHLT/failIso fit histograms,
+# defined centrally (shared with the in-situ effMC grid of both histmakers, so
+# effMC and the fit share binning). The Chebyshev x̃ window is fixed centrally
+# in muon_efficiencies_insitu and does not follow (args.pt[1], args.pt[2]).
 axis_pt_failID = hist.axis.Variable(
-    [
-        26,
-        27,
-        28,
-        29,
-        30,
-        31,
-        32,
-        33,
-        34,
-        35,
-        36,
-        37,
-        38,
-        40,
-        42,
-        45,
-        50,
-        int(round(args.pt[2])),
-    ],
+    muon_efficiencies_insitu.insitu_pt_edges(args.pt[2]),
     name="pt",
     underflow=False,
     overflow=False,
 )
 
-# reco-uT axis for the failHLT and failIso fit histograms. Range matches the
-# SMP-23-002 smoothSF3D_uTm30to100 convention. Coarsened in the tails relative
-# to the original 10-bin grid because the Z-pT distribution makes |uT| > 20 GeV
-# rare -> avoid empty bins in the high-|uT| corners.
+# reco-uT axis for the failHLT and failIso fit histograms: central coarse uT
+# edges (same grid as the genUT effMC axis).
 axis_recoUT = hist.axis.Variable(
-    [-30, -10, -5, 0, 5, 10, 20, 40, 100],
+    muon_efficiencies_insitu.insitu_ut_edges,
     name="recoUT",
     underflow=False,
     overflow=False,
 )
 # Fine-binned recoUT axis used only as the *target axis* of the quantile
-# pre-step (--makeUTQuantileHists); a Regular 1 GeV grid gives enough
-# resolution for the per-cell CDF interpolation that make_quantile_helper does.
+# pre-step (--makeUTQuantileHists); a Regular 1 GeV grid over the central x̃ uT
+# window gives enough resolution for the per-cell CDF interpolation that
+# make_quantile_helper does.
 axis_recoUT_fine = hist.axis.Regular(
-    130,
-    -30,
-    100,
+    int(
+        muon_efficiencies_insitu.insitu_ut_range[1]
+        - muon_efficiencies_insitu.insitu_ut_range[0]
+    ),
+    *muon_efficiencies_insitu.insitu_ut_range,
     name="recoUT",
     underflow=False,
     overflow=False,
@@ -422,14 +449,6 @@ axis_recoUT_quantile_failIso = hist.axis.Regular(
     underflow=False,
     overflow=False,
 )
-# Gen-uT axis for the effMC probe spectra: same coarse 8-bin grid as recoUT.
-axis_genUT = hist.axis.Variable(
-    [-30, -10, -5, 0, 5, 10, 20, 40, 100],
-    name="genUT",
-    underflow=False,
-    overflow=False,
-)
-
 # axis order must match cols order (HistoBoost fills positionally)
 # failID: eta, pt(variable), charge -> IDIP has no uT dependence
 axes_probe_ID = [axis_eta, axis_pt_failID, axis_charge]
@@ -476,29 +495,12 @@ else:
     ]
 
 # Probe binning used to measure our own MC efficiency (effMC) for the in-situ
-# muon efficiency method. The genUT axis is needed for HLT and Iso effMC
-# (sliced/summed appropriately in make_insitu_effMC.py).
-axes_insitu_effMC = [
-    hist.axis.Regular(
-        int(args.eta[0]),
-        args.eta[1],
-        args.eta[2],
-        name="eta",
-        underflow=False,
-        overflow=False,
-    ),
-    # reuse the fail-category variable pt axis so effMC and the fit share binning
-    # (the helper looks up effMC via boost-hist axis.index(), variable-safe)
-    axis_pt_failID,
-    hist.axis.Regular(2, -2.0, 2.0, name="charge", underflow=False, overflow=False),
-    axis_genUT,
-]
-cols_insitu_effMC = [
-    "probeMuons_eta0",
-    "probeMuons_pt0",
-    "probeMuons_charge0",
-    "probeMuons_tnpUT0",
-]
+# muon efficiency method, defined centrally (shared with the single-muon
+# histmaker). The genUT axis is needed for HLT and Iso effMC (sliced/summed
+# appropriately in make_insitu_effMC.py).
+axes_insitu_effMC, cols_insitu_effMC = muon_efficiencies_insitu.make_insitu_effMC_axes(
+    args.eta[0], args.eta[1], args.eta[2], args.pt[2]
+)
 
 # Per-cell uT quantile helpers (made once from the pre-step file). Each helper
 # returns a quantile fraction in [0, 1) for the event's recoUT, given the
@@ -619,6 +621,13 @@ if args.binnedScaleFactors:
     )
 else:
     logger.info("Using smoothed scale factors and uncertainties")
+    # in-situ mode floats ID/HLT/Iso in the fit, so the external SF keeps only
+    # reco+tracking; T&P mode uses the full tag-and-probe steps (defaults)
+    insitu_effSteps = (
+        dict(baseEff_types=["reco", "tracking"], trigEff_types=[], isoEff_types=[])
+        if insituMode
+        else {}
+    )
     muon_efficiency_helper, muon_efficiency_helper_syst, muon_efficiency_helper_stat = (
         muon_efficiencies_smooth.make_muon_efficiency_helpers_smooth(
             filename=args.sfFile,
@@ -628,41 +637,21 @@ else:
             isoEfficiencySmoothing=args.isoEfficiencySmoothing,
             smooth3D=args.smooth3dsf,
             isoDefinition=args.isolationDefinition,
-            baseEff_types=["reco", "tracking"],
-            trigEff_types=[],
-            isoEff_types=[],
+            **insitu_effSteps,
         )
     )
 logger.info(f"SF file: {args.sfFile}")
 
-# In-situ muon efficiency helper (ID/HLT/Iso floated as Chebyshev polynomials).
+# In-situ muon efficiency helpers (ID/HLT/Iso floated as Chebyshev polynomials).
 # Built only when the MC-efficiency file is provided; the first pass that
 # produces that file (via the effMCprobe_* histograms) runs without it.
-muon_insitu_efficiency_helper = None
-muon_insitu_central_helper = None
-insitu_parameter_labels = None
-# The in-situ central reweight folds W(theta_central) into nominal_weight, which
-# also feeds the effMCprobe_* spectra. effMC must stay iteration-independent, so
-# the effMC pre-step and an iteration reweight cannot run together.
-if args.makeInsituEffMC and args.insituSFFile is not None:
-    raise ValueError(
-        "--makeInsituEffMC and --insituSFFile are mutually exclusive: the central "
-        "reweight would distort the (iteration-independent) effMC. Compute effMC at "
-        "iteration 0 (no --insituSFFile), then reuse it for all iterations."
-    )
-if args.insituEffMCFile is not None:
-    (
-        muon_insitu_efficiency_helper,
-        muon_insitu_central_helper,
-        insitu_parameter_labels,
-    ) = muon_efficiencies_insitu.make_muon_insitu_efficiency_helper(
-        args.insituEffMCFile,
-        pt_range=(args.pt[1], args.pt[2]),
-        central_sf_file=args.insituSFFile,
-    )
-    logger.info(f"In-situ effMC file: {args.insituEffMCFile}")
-    if args.insituSFFile is not None:
-        logger.info(f"In-situ central SF file (iteration): {args.insituSFFile}")
+(
+    muon_insitu_efficiency_helper,
+    muon_insitu_central_helper,
+    insitu_parameter_labels,
+) = muon_efficiencies_insitu.setup_muon_insitu_helpers(
+    args.insituEffMCFile, args.insituSFFile, args.makeInsituEffMC
+)
 
 muon_efficiency_helper_syst_altBkg = {}
 for es in common.muonEfficiency_altBkgSyst_effSteps:
@@ -897,8 +886,6 @@ def build_graph(df, dataset):
                 for_wmass=False,
             )
 
-    df = df.Filter(muon_selections.hlt_string(era))
-
     df = muon_selections.veto_electrons(df)
     df = muon_selections.apply_met_filters(df)
 
@@ -906,29 +893,95 @@ def build_graph(df, dataset):
         df, cvh_helper, jpsi_helper, args, dataset, smearing_helper, bias_helper
     )
 
+    # Fork for the tag-unbiased effMC (per-charge gen-matched probes) BEFORE the
+    # event HLT filter: an unbiased failHLT denominator must not be conditioned
+    # on whether the partner muon fired the trigger. The HLT filter is applied
+    # to the main flow right below, so the main flow (including the tag-based
+    # effMCprobe_* fills) is unchanged: defines are lazy, so moving the filter
+    # after define_corrected_muons costs nothing.
+    df_unbiased = None
+    if args.makeInsituEffMC and not dataset.is_data:
+        df_unbiased = df
+
+    df = df.Filter(muon_selections.hlt_string(era))
+
     df = muon_selections.select_veto_muons(
         df,
-        nMuons=2,
+        nMuons=-1 if insituMode else 2,
         etaCut=args.vetoRecoEta,
         staPtCut=args.vetoRecoStaPt,
         dxybsCut=args.dxybsVeto if args.dxybsVeto > 0 else args.dxybs,
     )
     isoThreshold = args.isolationThreshold
-    df = muon_selections.select_good_muons(
-        df,
-        args.pt[1],
-        args.pt[2],
-        nMuons=1,
-        use_trackerMuons=args.trackerMuons,
-        use_isolation=False,
-        isoBranch=isoBranch,
-        isoThreshold=isoThreshold,
-        requirePixelHits=args.requirePixelHits,
-        dxybsCut=args.dxybs,
-        condition=">=",
+    # Tag-and-probe-aligned probe collection for the in-situ efficiency method:
+    # the T&P IDIP denominator (Steve.py BasicProbe_Muons) is the good global
+    # muon WITHOUT the looseId / dxybs veto cuts, which belong to the IDIP
+    # numerator (mediumId embeds looseId). Muon_correctedCharge != -99 is kept
+    # as a technical exception: those muons have no valid corrected kinematics.
+    # (Also used by the tag-unbiased effMC branch below.)
+    insituProbe_expr = (
+        "Muon_isGoodGlobal && Muon_correctedCharge != -99 "
+        "&& Muon_correctedPt > 26 && abs(Muon_correctedEta) < 2.4"
     )
+    if insituMode:
+        df = df.Define("insituProbeMuons", insituProbe_expr)
+        df = df.Filter("Sum(insituProbeMuons) == 2")
+        # probes may fail the good-muon ID: require >= 1 good (tag) muon and
+        # build the two collections from the probe denominator so the probe
+        # leg survives
+        df = muon_selections.select_good_muons(
+            df,
+            args.pt[1],
+            args.pt[2],
+            nMuons=1,
+            use_trackerMuons=args.trackerMuons,
+            use_isolation=False,
+            isoBranch=isoBranch,
+            isoThreshold=isoThreshold,
+            requirePixelHits=args.requirePixelHits,
+            dxybsCut=args.dxybs,
+            condition=">=",
+        )
+        df = muon_selections.define_two_muons(
+            df, dilepton=True, muons="insituProbeMuons"
+        )
+    else:
+        passIsoBoth = args.muonIsolation[0] + args.muonIsolation[1] == 2
+        df = muon_selections.select_good_muons(
+            df,
+            args.pt[1],
+            args.pt[2],
+            nMuons=2,
+            use_trackerMuons=args.trackerMuons,
+            use_isolation=passIsoBoth,
+            isoBranch=isoBranch,
+            isoThreshold=isoThreshold,
+            requirePixelHits=args.requirePixelHits,
+            dxybsCut=args.dxybs,
+        )
+        df = muon_selections.define_two_muons(
+            df, dilepton=useDileptonTriggerSelection, muons="goodMuons"
+        )
+        # iso cut applied here, if requested, because it needs the muon collections
+        if not passIsoBoth:
+            df = muon_selections.apply_iso_muons(
+                df,
+                args.muonIsolation[0],
+                args.muonIsolation[1],
+                isoBranch,
+                isoThreshold,
+                name_first="firstMuons",
+                name_second="secondMuons",
+            )
 
-    df = muon_selections.define_two_muons(df, dilepton=True)
+    # per-leg isolation flags, needed by the full T&P SF helpers and their
+    # effStat/effSyst variations; in in-situ mode only by the effMC pre-step
+    df = df.Define(
+        "firstMuons_passIso0", f"{isoBranch}[firstMuons][0] < {isoThreshold}"
+    )
+    df = df.Define(
+        "secondMuons_passIso0", f"{isoBranch}[secondMuons][0] < {isoThreshold}"
+    )
 
     df = muon_selections.select_z_candidate(
         df, mass_min, mass_max, name_first="firstMuons", name_second="secondMuons"
@@ -941,15 +994,47 @@ def build_graph(df, dataset):
         df, dataset, args.trackerMuons, "secondMuons"
     )
 
-    df = muon_selections.apply_triggermatching_muon(
-        df, dataset, "firstMuons", "secondMuons", era=era
-    )
-    df = df.Alias("muonsMinus_pt0", "firstMuons_pt0")
-    df = df.Alias("muonsPlus_pt0", "secondMuons_pt0")
-    df = df.Alias("muonsMinus_eta0", "firstMuons_eta0")
-    df = df.Alias("muonsPlus_eta0", "secondMuons_eta0")
-    df = df.Alias("muonsMinus_mom4", "firstMuons_mom4")
-    df = df.Alias("muonsPlus_mom4", "secondMuons_mom4")
+    if useDileptonTriggerSelection:
+        # both legs trigger-matched (OR), defines per-leg passTrigger0 flags;
+        # first = negative muon by construction
+        df = muon_selections.apply_triggermatching_muon(
+            df, dataset, "firstMuons", "secondMuons", era=era
+        )
+        df = df.Alias("muonsMinus_pt0", "firstMuons_pt0")
+        df = df.Alias("muonsPlus_pt0", "secondMuons_pt0")
+        df = df.Alias("muonsMinus_eta0", "firstMuons_eta0")
+        df = df.Alias("muonsPlus_eta0", "secondMuons_eta0")
+        df = df.Alias("muonsMinus_mom4", "firstMuons_mom4")
+        df = df.Alias("muonsPlus_mom4", "secondMuons_mom4")
+    else:
+        # W-like single-muon trigger: first = triggering muon, charge defined
+        # by the event number
+        df = muon_selections.apply_triggermatching_muon(
+            df, dataset, "firstMuons", era=era
+        )
+        df = df.Define("firstMuon_isNegative", "firstMuons_charge0 == -1")
+        df = df.Define(
+            "muonsMinus_pt0", "firstMuon_isNegative ? firstMuons_pt0 : secondMuons_pt0"
+        )
+        df = df.Define(
+            "muonsPlus_pt0", "firstMuon_isNegative ? secondMuons_pt0 : firstMuons_pt0"
+        )
+        df = df.Define(
+            "muonsMinus_eta0",
+            "firstMuon_isNegative ? firstMuons_eta0 : secondMuons_eta0",
+        )
+        df = df.Define(
+            "muonsPlus_eta0",
+            "firstMuon_isNegative ? secondMuons_eta0 : firstMuons_eta0",
+        )
+        df = df.Define(
+            "muonsMinus_mom4",
+            "firstMuon_isNegative ? firstMuons_mom4 : secondMuons_mom4",
+        )
+        df = df.Define(
+            "muonsPlus_mom4",
+            "firstMuon_isNegative ? secondMuons_mom4 : firstMuons_mom4",
+        )
 
     useTnpMuonVarForSF = args.useTnpMuonVarForSF
     # in principle these are only needed for MC,
@@ -1044,11 +1129,14 @@ def build_graph(df, dataset):
 
     logger.debug(f"Define weights and store nominal histograms")
 
-    df = df.Define("goodFirstMuons", "goodMuons && firstMuons")
-    df = df.Define("goodSecondMuons", "goodMuons && secondMuons")
+    if insituMode:
+        # per-leg ID decision for the in-situ fit categories (in T&P mode both
+        # legs are good muons by construction)
+        df = df.Define("goodFirstMuons", "goodMuons && firstMuons")
+        df = df.Define("goodSecondMuons", "goodMuons && secondMuons")
 
-    df = df.Define("firstMuons_passID0", "Sum(goodFirstMuons) == 1")
-    df = df.Define("secondMuons_passID0", "Sum(goodSecondMuons) == 1")
+        df = df.Define("firstMuons_passID0", "Sum(goodFirstMuons) == 1")
+        df = df.Define("secondMuons_passID0", "Sum(goodSecondMuons) == 1")
 
     if not dataset.is_data:
         df = df.Define("weight_pu", pileup_helper, ["Pileup_nTrueInt"])
@@ -1077,45 +1165,38 @@ def build_graph(df, dataset):
         if not args.noVertexWeight:
             weight_expr += "*weight_vtx"
 
-        muonVarsForSF = [
-            "tnpPt0",
-            "tnpEta0",
-            "SApt0",
-            "SAeta0",
-            "tnpCharge0",
-        ]
+        # The external SF helper carries its exact per-leg operator() inputs
+        # (set at construction): reco+tracking-only in in-situ mode, the full
+        # T&P set (incl. uT when 3D, passIso, passTrigger for Dilepton) otherwise.
         # careful, first all firstMuon variables, then all secondMuon
         columnsForSF = [
-            f"{t}Muons_{v}" for t in ["first", "second"] for v in muonVarsForSF
+            f"{t}Muons_{v}"
+            for t in ["first", "second"]
+            for v in muon_efficiency_helper.muon_vars
         ]
 
-        # Always define uT (gen-level projection of the boson onto the muon
-        # pT direction). Needed by the in-situ helper for the (pT, uT) HLT/Iso
-        # Chebyshev terms (matches SMP-23-002 convention). Force smooth3dsf=True
-        # so the real uT is computed and not the dummy 0.0f fallback.
-        df = muon_selections.define_muon_uT_variable(
-            df,
-            isWorZ,
-            smooth3dsf=True,
-            colNamePrefix="firstMuons",
-            addWithTnpMuonVar=useTnpMuonVarForSF,
-        )
-        df = muon_selections.define_muon_uT_variable(
-            df,
-            isWorZ,
-            smooth3dsf=True,
-            colNamePrefix="secondMuons",
-            addWithTnpMuonVar=useTnpMuonVarForSF,
-        )
+        # uT (gen-level projection of the boson onto the muon pT direction):
+        # in in-situ mode always defined (needed by the in-situ helper for the
+        # (pT, uT) HLT/Iso Chebyshev terms, matching the SMP-23-002 convention,
+        # so force smooth3dsf=True to compute the real uT and not the dummy
+        # 0.0f fallback); in T&P mode only as the SF input when smooth3D is used.
+        for _prefix in ["firstMuons", "secondMuons"]:
+            df = muon_selections.define_muon_uT_variable(
+                df,
+                isWorZ,
+                smooth3dsf=True if insituMode else args.smooth3dsf,
+                colNamePrefix=_prefix,
+                addWithTnpMuonVar=useTnpMuonVarForSF,
+            )
         if not useTnpMuonVarForSF:
             # When useTnpMuonVarForSF is False, only _uT0 is defined by
             # define_muon_uT_variable. Alias so _tnpUT0 always exists.
             df = df.Alias("firstMuons_tnpUT0", "firstMuons_uT0")
             df = df.Alias("secondMuons_tnpUT0", "secondMuons_uT0")
 
-        # reco + tracking scale factors stay from the external measurement
-        # (ID/HLT/Iso are determined in-situ instead). Applied to the nominal
-        # weight for all categories.
+        # external scale factors applied to the nominal weight: reco+tracking
+        # only in in-situ mode (ID/HLT/Iso are determined in-situ instead),
+        # full tag-and-probe set otherwise
         if not args.noScaleFactors:
             df = df.Define(
                 "weight_fullMuonSF_withTrackingReco",
@@ -1280,176 +1361,193 @@ def build_graph(df, dataset):
             "ptv", "std::array<double, 2>{Mupluscor_mom4.pt(), Muminuscor_mom4.pt()}"
         )
 
-    df = df.Define("firstMuons_tag0", "firstMuons_passID0 && firstMuons_passTrigger0")
-    df = df.Define(
-        "secondMuons_tag0", "secondMuons_passID0 && secondMuons_passTrigger0"
-    )
+    if insituMode:
+        df = df.Define(
+            "firstMuons_tag0", "firstMuons_passID0 && firstMuons_passTrigger0"
+        )
+        df = df.Define(
+            "secondMuons_tag0", "secondMuons_passID0 && secondMuons_passTrigger0"
+        )
 
-    # Select events with exactly one muon that passes ID and HLT
-    df_1HLT = df.Filter("firstMuons_tag0 != secondMuons_tag0")
+        # Select events with exactly one muon that passes ID and HLT
+        df_1HLT = df.Filter("firstMuons_tag0 != secondMuons_tag0")
 
-    df_1HLT = df_1HLT.Define("probeMuons", "firstMuons_tag0 ? secondMuons : firstMuons")
-    df_1HLT = df_1HLT.Define(
-        "probeMuons_passID0",
-        "firstMuons_tag0 ? secondMuons_passID0 : firstMuons_passID0",
-    )
-    df_1HLT = df_1HLT.Define(
-        "probeMuons_pt0", "firstMuons_tag0 ? secondMuons_pt0 : firstMuons_pt0"
-    )
-    df_1HLT = df_1HLT.Define(
-        "probeMuons_eta0", "firstMuons_tag0 ? secondMuons_eta0 : firstMuons_eta0"
-    )
-    df_1HLT = df_1HLT.Define(
-        "probeMuons_charge0",
-        "firstMuons_tag0 ? secondMuons_charge0 : firstMuons_charge0",
-    )
-    df_1HLT = df_1HLT.Define(
-        "probeMuons_phi0",
-        "firstMuons_tag0 ? secondMuons_phi0 : firstMuons_phi0",
-    )
-    # reco-uT for the probe leg: project probe onto the reco Z (mu1+mu2)
-    # direction. Same physical quantity as the gen-level uT used in
-    # SMP-23-002 (since p_T_had ~= -p_T(Z)), but computable from reco
-    # variables only -> available on Data as well as MC.
-    df_1HLT = df_1HLT.Define(
-        "probeMuons_recoUT0",
-        "static_cast<double>(wrem::zqtproj0_boson(probeMuons_pt0, probeMuons_phi0, ptll, phill))",
-    )
-    # tag is the other leg (always passes ID & HLT)
-    df_1HLT = df_1HLT.Define(
-        "tagMuons_pt0", "firstMuons_tag0 ? firstMuons_pt0 : secondMuons_pt0"
-    )
-    df_1HLT = df_1HLT.Define(
-        "tagMuons_eta0", "firstMuons_tag0 ? firstMuons_eta0 : secondMuons_eta0"
-    )
-    df_1HLT = df_1HLT.Define(
-        "tagMuons_charge0", "firstMuons_tag0 ? firstMuons_charge0 : secondMuons_charge0"
-    )
-    if not dataset.is_data:
-        # gen-level uT used by the in-situ helper (matches SMP-23-002 SF
-        # parameterisation; only MC events are reweighted)
         df_1HLT = df_1HLT.Define(
-            "probeMuons_tnpUT0",
-            "firstMuons_tag0 ? secondMuons_tnpUT0 : firstMuons_tnpUT0",
+            "probeMuons", "firstMuons_tag0 ? secondMuons : firstMuons"
         )
         df_1HLT = df_1HLT.Define(
-            "tagMuons_tnpUT0",
-            "firstMuons_tag0 ? firstMuons_tnpUT0 : secondMuons_tnpUT0",
+            "probeMuons_passID0",
+            "firstMuons_tag0 ? secondMuons_passID0 : firstMuons_passID0",
         )
-
-    df_1HLT_passID = df_1HLT.Filter("probeMuons_passID0 == 1")
-    df_1HLT_failID = df_1HLT.Filter("probeMuons_passID0 == 0")
-
-    df_2HLT = df.Filter("firstMuons_tag0 && secondMuons_tag0")
-    # the two muons are indistinguishable and valid tag muons, take randomly one or the other as probe
-    df_2HLT = df_2HLT.Define("probeMuons", "isEvenEvent ? firstMuons : secondMuons")
-    df_2HLT = df_2HLT.Define(
-        "probeMuons_passIso0", f"{isoBranch}[probeMuons][0] < {isoThreshold}"
-    )
-    df_2HLT = df_2HLT.Define(
-        "probeMuons_pt0", "isEvenEvent ? firstMuons_pt0 : secondMuons_pt0"
-    )
-    df_2HLT = df_2HLT.Define(
-        "probeMuons_eta0", "isEvenEvent ? firstMuons_eta0 : secondMuons_eta0"
-    )
-    df_2HLT = df_2HLT.Define(
-        "probeMuons_charge0", "isEvenEvent ? firstMuons_charge0 : secondMuons_charge0"
-    )
-    df_2HLT = df_2HLT.Define(
-        "probeMuons_phi0", "isEvenEvent ? firstMuons_phi0 : secondMuons_phi0"
-    )
-    df_2HLT = df_2HLT.Define(
-        "probeMuons_recoUT0",
-        "static_cast<double>(wrem::zqtproj0_boson(probeMuons_pt0, probeMuons_phi0, ptll, phill))",
-    )
-    # tag is the other leg (also passes ID & HLT in the 2HLT category)
-    df_2HLT = df_2HLT.Define(
-        "tagMuons_pt0", "isEvenEvent ? secondMuons_pt0 : firstMuons_pt0"
-    )
-    df_2HLT = df_2HLT.Define(
-        "tagMuons_eta0", "isEvenEvent ? secondMuons_eta0 : firstMuons_eta0"
-    )
-    df_2HLT = df_2HLT.Define(
-        "tagMuons_charge0", "isEvenEvent ? secondMuons_charge0 : firstMuons_charge0"
-    )
-    if not dataset.is_data:
-        df_2HLT = df_2HLT.Define(
-            "probeMuons_tnpUT0",
-            "isEvenEvent ? firstMuons_tnpUT0 : secondMuons_tnpUT0",
+        df_1HLT = df_1HLT.Define(
+            "probeMuons_pt0", "firstMuons_tag0 ? secondMuons_pt0 : firstMuons_pt0"
         )
-        df_2HLT = df_2HLT.Define(
-            "tagMuons_tnpUT0",
-            "isEvenEvent ? secondMuons_tnpUT0 : firstMuons_tnpUT0",
+        df_1HLT = df_1HLT.Define(
+            "probeMuons_eta0", "firstMuons_tag0 ? secondMuons_eta0 : firstMuons_eta0"
         )
-
-    df_2HLT_passIso = df_2HLT.Filter("probeMuons_passIso0 == 1")
-    df_2HLT_failIso = df_2HLT.Filter("probeMuons_passIso0 == 0")
-
-    # Per-cell uT quantile column: helper trained on Zmumu MC (eta, pt, [q])
-    # CDF of recoUT; applied to *every* event (Data + MC) so that the failIso
-    # / failHLT fit histograms are coherent across processes. Same pattern as
-    # the cs-quantile helper (see cosThetaStarll_quantile usage upstream),
-    # which works directly because its inputs (ptll, phiStarll, ...) are
-    # intrinsically `double`. Our probeMuons_*0 columns are `float`/`int`, so
-    # wrap them in `_q` columns cast to `double` to match the narf helper
-    # signature (one-line, side effect free — the original columns keep their
-    # types and downstream consumers are unaffected).
-    # The quantile helper (narf make_hist_helper) does *unchecked* axis
-    # indexing, and its recoUT axis is flow-less (Regular(130,-30,100)). recoUT
-    # is unbounded (high-pt Z tails exceed +/-the window), so clamp it strictly
-    # inside [-30, 100) before the lookup to avoid an out-of-bounds segfault.
-    # eta/pt are already in range by the good-muon selection.
-    _recoUT_clamp = (
-        "std::min(std::max(probeMuons_recoUT0, "
-        f"{axis_recoUT_fine.edges[0]}), {axis_recoUT_fine.edges[-1]} - 1e-4)"
-    )
-    if quantile_helper_failIso is not None:
-        df_2HLT_failIso = (
-            df_2HLT_failIso.Define("probeMuons_recoUT0_q", _recoUT_clamp)
-            .Define("probeMuons_eta0_q", "static_cast<double>(probeMuons_eta0)")
-            .Define("probeMuons_pt0_q", "static_cast<double>(probeMuons_pt0)")
-            .Define(
-                "probeMuons_recoUT_quantile",
-                quantile_helper_failIso,
-                [
-                    "probeMuons_recoUT0_q",
-                    "probeMuons_eta0_q",
-                    "probeMuons_pt0_q",
-                ],
+        df_1HLT = df_1HLT.Define(
+            "probeMuons_charge0",
+            "firstMuons_tag0 ? secondMuons_charge0 : firstMuons_charge0",
+        )
+        df_1HLT = df_1HLT.Define(
+            "probeMuons_phi0",
+            "firstMuons_tag0 ? secondMuons_phi0 : firstMuons_phi0",
+        )
+        # reco-uT for the probe leg: project probe onto the reco Z (mu1+mu2)
+        # direction. Same physical quantity as the gen-level uT used in
+        # SMP-23-002 (since p_T_had ~= -p_T(Z)), but computable from reco
+        # variables only -> available on Data as well as MC.
+        df_1HLT = df_1HLT.Define(
+            "probeMuons_recoUT0",
+            "static_cast<double>(wrem::zqtproj0_boson(probeMuons_pt0, probeMuons_phi0, ptll, phill))",
+        )
+        # tag is the other leg (always passes ID & HLT)
+        df_1HLT = df_1HLT.Define(
+            "tagMuons_pt0", "firstMuons_tag0 ? firstMuons_pt0 : secondMuons_pt0"
+        )
+        df_1HLT = df_1HLT.Define(
+            "tagMuons_eta0", "firstMuons_tag0 ? firstMuons_eta0 : secondMuons_eta0"
+        )
+        df_1HLT = df_1HLT.Define(
+            "tagMuons_charge0",
+            "firstMuons_tag0 ? firstMuons_charge0 : secondMuons_charge0",
+        )
+        if not dataset.is_data:
+            # gen-level uT used by the in-situ helper (matches SMP-23-002 SF
+            # parameterisation; only MC events are reweighted)
+            df_1HLT = df_1HLT.Define(
+                "probeMuons_tnpUT0",
+                "firstMuons_tag0 ? secondMuons_tnpUT0 : firstMuons_tnpUT0",
             )
-        )
-    if quantile_helper_failHLT is not None:
-        df_1HLT_passID = (
-            df_1HLT_passID.Define("probeMuons_recoUT0_q", _recoUT_clamp)
-            .Define("probeMuons_eta0_q", "static_cast<double>(probeMuons_eta0)")
-            .Define("probeMuons_pt0_q", "static_cast<double>(probeMuons_pt0)")
-            .Define("probeMuons_charge0_q", "static_cast<double>(probeMuons_charge0)")
-            .Define(
-                "probeMuons_recoUT_quantile",
-                quantile_helper_failHLT,
-                [
-                    "probeMuons_recoUT0_q",
-                    "probeMuons_eta0_q",
-                    "probeMuons_pt0_q",
-                    "probeMuons_charge0_q",
-                ],
+            df_1HLT = df_1HLT.Define(
+                "tagMuons_tnpUT0",
+                "firstMuons_tag0 ? firstMuons_tnpUT0 : secondMuons_tnpUT0",
             )
-        )
 
-    dfs = {
-        "nominal": {"df": df_2HLT_passIso, "axes": axes, "cols": cols},
-        "failIso": {
-            "df": df_2HLT_failIso,
-            "axes": axes_probe_failIso,
-            "cols": cols_probe_failIso,
-        },
-        "failHLT": {
-            "df": df_1HLT_passID,
-            "axes": axes_probe_failHLT,
-            "cols": cols_probe_failHLT,
-        },
-        "failID": {"df": df_1HLT_failID, "axes": axes_probe_ID, "cols": cols_probe_ID},
-    }
+        df_1HLT_passID = df_1HLT.Filter("probeMuons_passID0 == 1")
+        df_1HLT_failID = df_1HLT.Filter("probeMuons_passID0 == 0")
+
+        df_2HLT = df.Filter("firstMuons_tag0 && secondMuons_tag0")
+        # the two muons are indistinguishable and valid tag muons, take randomly one or the other as probe
+        df_2HLT = df_2HLT.Define("probeMuons", "isEvenEvent ? firstMuons : secondMuons")
+        df_2HLT = df_2HLT.Define(
+            "probeMuons_passIso0", f"{isoBranch}[probeMuons][0] < {isoThreshold}"
+        )
+        df_2HLT = df_2HLT.Define(
+            "probeMuons_pt0", "isEvenEvent ? firstMuons_pt0 : secondMuons_pt0"
+        )
+        df_2HLT = df_2HLT.Define(
+            "probeMuons_eta0", "isEvenEvent ? firstMuons_eta0 : secondMuons_eta0"
+        )
+        df_2HLT = df_2HLT.Define(
+            "probeMuons_charge0",
+            "isEvenEvent ? firstMuons_charge0 : secondMuons_charge0",
+        )
+        df_2HLT = df_2HLT.Define(
+            "probeMuons_phi0", "isEvenEvent ? firstMuons_phi0 : secondMuons_phi0"
+        )
+        df_2HLT = df_2HLT.Define(
+            "probeMuons_recoUT0",
+            "static_cast<double>(wrem::zqtproj0_boson(probeMuons_pt0, probeMuons_phi0, ptll, phill))",
+        )
+        # tag is the other leg (also passes ID & HLT in the 2HLT category)
+        df_2HLT = df_2HLT.Define(
+            "tagMuons_pt0", "isEvenEvent ? secondMuons_pt0 : firstMuons_pt0"
+        )
+        df_2HLT = df_2HLT.Define(
+            "tagMuons_eta0", "isEvenEvent ? secondMuons_eta0 : firstMuons_eta0"
+        )
+        df_2HLT = df_2HLT.Define(
+            "tagMuons_charge0", "isEvenEvent ? secondMuons_charge0 : firstMuons_charge0"
+        )
+        if not dataset.is_data:
+            df_2HLT = df_2HLT.Define(
+                "probeMuons_tnpUT0",
+                "isEvenEvent ? firstMuons_tnpUT0 : secondMuons_tnpUT0",
+            )
+            df_2HLT = df_2HLT.Define(
+                "tagMuons_tnpUT0",
+                "isEvenEvent ? secondMuons_tnpUT0 : firstMuons_tnpUT0",
+            )
+
+        df_2HLT_passIso = df_2HLT.Filter("probeMuons_passIso0 == 1")
+        df_2HLT_failIso = df_2HLT.Filter("probeMuons_passIso0 == 0")
+
+        # Per-cell uT quantile column: helper trained on Zmumu MC (eta, pt, [q])
+        # CDF of recoUT; applied to *every* event (Data + MC) so that the failIso
+        # / failHLT fit histograms are coherent across processes. Same pattern as
+        # the cs-quantile helper (see cosThetaStarll_quantile usage upstream),
+        # which works directly because its inputs (ptll, phiStarll, ...) are
+        # intrinsically `double`. Our probeMuons_*0 columns are `float`/`int`, so
+        # wrap them in `_q` columns cast to `double` to match the narf helper
+        # signature (one-line, side effect free — the original columns keep their
+        # types and downstream consumers are unaffected).
+        # The quantile helper (narf make_hist_helper) does *unchecked* axis
+        # indexing, and its recoUT axis is flow-less (Regular(130,-30,100)). recoUT
+        # is unbounded (high-pt Z tails exceed +/-the window), so clamp it strictly
+        # inside [-30, 100) before the lookup to avoid an out-of-bounds segfault.
+        # eta/pt are already in range by the good-muon selection.
+        _recoUT_clamp = (
+            "std::min(std::max(probeMuons_recoUT0, "
+            f"{axis_recoUT_fine.edges[0]}), {axis_recoUT_fine.edges[-1]} - 1e-4)"
+        )
+        if quantile_helper_failIso is not None:
+            df_2HLT_failIso = (
+                df_2HLT_failIso.Define("probeMuons_recoUT0_q", _recoUT_clamp)
+                .Define("probeMuons_eta0_q", "static_cast<double>(probeMuons_eta0)")
+                .Define("probeMuons_pt0_q", "static_cast<double>(probeMuons_pt0)")
+                .Define(
+                    "probeMuons_recoUT_quantile",
+                    quantile_helper_failIso,
+                    [
+                        "probeMuons_recoUT0_q",
+                        "probeMuons_eta0_q",
+                        "probeMuons_pt0_q",
+                    ],
+                )
+            )
+        if quantile_helper_failHLT is not None:
+            df_1HLT_passID = (
+                df_1HLT_passID.Define("probeMuons_recoUT0_q", _recoUT_clamp)
+                .Define("probeMuons_eta0_q", "static_cast<double>(probeMuons_eta0)")
+                .Define("probeMuons_pt0_q", "static_cast<double>(probeMuons_pt0)")
+                .Define(
+                    "probeMuons_charge0_q", "static_cast<double>(probeMuons_charge0)"
+                )
+                .Define(
+                    "probeMuons_recoUT_quantile",
+                    quantile_helper_failHLT,
+                    [
+                        "probeMuons_recoUT0_q",
+                        "probeMuons_eta0_q",
+                        "probeMuons_pt0_q",
+                        "probeMuons_charge0_q",
+                    ],
+                )
+            )
+
+        dfs = {
+            "nominal": {"df": df_2HLT_passIso, "axes": axes, "cols": cols},
+            "failIso": {
+                "df": df_2HLT_failIso,
+                "axes": axes_probe_failIso,
+                "cols": cols_probe_failIso,
+            },
+            "failHLT": {
+                "df": df_1HLT_passID,
+                "axes": axes_probe_failHLT,
+                "cols": cols_probe_failHLT,
+            },
+            "failID": {
+                "df": df_1HLT_failID,
+                "axes": axes_probe_ID,
+                "cols": cols_probe_ID,
+            },
+        }
+    else:
+        # classic tag-and-probe analysis: single nominal channel, no
+        # in-situ fit categories
+        dfs = {"nominal": {"df": df, "axes": axes, "cols": cols}}
 
     if args.makeUTQuantileHists and not dataset.is_data:
         # Fine-binned recoUT input hists used by make_quantile_helper to derive
@@ -1501,14 +1599,9 @@ def build_graph(df, dataset):
     # and no double-counting factor is needed in the producer.
     if args.makeInsituEffMC and not dataset.is_data:
         # both legs of the 2HLT events, split into iso-pass (nominal) and
-        # iso-fail (failIso) probe sets via per-leg isolation masks.
+        # iso-fail (failIso) probe sets via per-leg isolation masks (the
+        # per-leg passIso0 flags are defined upstream with the selection)
         df_2HLT_eff = df_2HLT.Define(
-            "firstMuons_passIso0", f"{isoBranch}[firstMuons][0] < {isoThreshold}"
-        )
-        df_2HLT_eff = df_2HLT_eff.Define(
-            "secondMuons_passIso0", f"{isoBranch}[secondMuons][0] < {isoThreshold}"
-        )
-        df_2HLT_eff = df_2HLT_eff.Define(
             "effProbe2HLT_isoMask",
             "ROOT::VecOps::RVec<bool>{firstMuons_passIso0, secondMuons_passIso0}",
         )
@@ -1562,6 +1655,135 @@ def build_graph(df, dataset):
                     [*cols_insitu_effMC, "nominal_weight"],
                 )
             )
+
+    # Tag-unbiased effMC (MC only): each charge leg is an independent
+    # gen-matched probe -- no tag requirement, no OS pairing, no mass window,
+    # no event HLT filter (the branch forks before it). This is the Z analog
+    # of the W gen-based effMC and isolates the genuine process dependence
+    # from the tag-conditioning of the T&P denominators (correlated two-leg
+    # failures deplete the tag-based failID/failHLT denominators). Emitted as
+    # effMCprobeUnbiased_{cat}_{minus,plus} alongside the tag-based spectra;
+    # make_insitu_effMC.py --unbiased sums the charge pair.
+    if df_unbiased is not None:
+        df_unb = muon_selections.select_veto_muons(
+            df_unbiased,
+            nMuons=-1,
+            etaCut=args.vetoRecoEta,
+            staPtCut=args.vetoRecoStaPt,
+            dxybsCut=args.dxybsVeto if args.dxybsVeto > 0 else args.dxybs,
+        )
+        df_unb = df_unb.Define("insituProbeMuons", insituProbe_expr)
+        df_unb = generator_level_definitions.define_postfsr_vars(df_unb)
+        # event weight built once on the common node (mirrors the mw effMC
+        # branch): pileup x prefiring x vertex, then the theory central via
+        # define_theory_weights_and_corrs -> nominal_weight. The reco/tracking
+        # SF is skipped: per-muon factors cancel in the per-bin category ratio.
+        df_unb = df_unb.Define("weight_pu", pileup_helper, ["Pileup_nTrueInt"])
+        df_unb = df_unb.Define(
+            "weight_vtx", vertex_helper, ["GenVtx_z", "Pileup_nTrueInt"]
+        )
+        if era == "2016PostVFP":
+            df_unb = df_unb.Define(
+                "weight_newMuonPrefiringSF",
+                muon_prefiring_helper,
+                [
+                    "Muon_correctedEta",
+                    "Muon_correctedPt",
+                    "Muon_correctedPhi",
+                    "Muon_correctedCharge",
+                    "Muon_looseId",
+                ],
+            )
+            unb_weight_expr = (
+                "weight_pu*weight_newMuonPrefiringSF*L1PreFiringWeight_ECAL_Nom"
+            )
+        else:
+            unb_weight_expr = (
+                "weight_pu*L1PreFiringWeight_Muon_Nom*L1PreFiringWeight_ECAL_Nom"
+            )
+        if not args.noVertexWeight:
+            unb_weight_expr += "*weight_vtx"
+        df_unb = df_unb.Define("exp_weight", unb_weight_expr)
+        df_unb = theory_corrections.define_theory_weights_and_corrs(
+            df_unb,
+            dataset.name,
+            corr_helpers,
+            args,
+            helicity_smoothing_helpers=helicity_smoothing_helpers,
+        )
+        for _q, _ctag in ((-1, "minus"), (1, "plus")):
+            d_unb = df_unb.Define(
+                "unbProbeMuons",
+                f"insituProbeMuons && Muon_correctedCharge == {_q}",
+            )
+            # exactly one probe of this charge; NO condition on the other leg
+            d_unb = d_unb.Filter("Sum(unbProbeMuons) == 1")
+            d_unb = muon_calibration.define_corrected_reco_muon_kinematics(
+                d_unb, "unbProbeMuons", ["pt", "eta", "phi", "charge"]
+            )
+            # unbiased denominator: prompt postFSR gen-muon match (W convention)
+            d_unb = d_unb.Filter(
+                "wrem::hasMatchDR2(unbProbeMuons_eta0,unbProbeMuons_phi0,"
+                "GenPart_eta[postfsrMuons],GenPart_phi[postfsrMuons],0.09)"
+            )
+            d_unb = d_unb.Filter(
+                f"unbProbeMuons_pt0 > {args.pt[1]} && unbProbeMuons_pt0 < {args.pt[2]}"
+            )
+            # goodMuons MASK only (nMuons=-1 -> no event filter), so the
+            # probe's ID decision survives even for failID events
+            d_unb = muon_selections.select_good_muons(
+                d_unb,
+                args.pt[1],
+                args.pt[2],
+                nMuons=-1,
+                use_trackerMuons=args.trackerMuons,
+                use_isolation=False,
+                isoBranch=isoBranch,
+                isoThreshold=isoThreshold,
+                requirePixelHits=args.requirePixelHits,
+                dxybsCut=args.dxybs,
+            )
+            d_unb = d_unb.Define("unbProbeMuons_passID0", "goodMuons[unbProbeMuons][0]")
+            # per-leg trigger decision incl. the HLT bit (the event HLT filter
+            # is intentionally absent on this branch)
+            d_unb = d_unb.Define(
+                "goodTrigObjs",
+                f"wrem::goodMuonTriggerCandidate<wrem::Era::Era_{era}>(TrigObj_id,TrigObj_filterBits)",
+            )
+            d_unb = d_unb.Define(
+                "unbProbeMuons_passTrigger0",
+                f"{muon_selections.hlt_string(era)} && wrem::hasTriggerMatch("
+                "unbProbeMuons_eta0,unbProbeMuons_phi0,"
+                "TrigObj_eta[goodTrigObjs],TrigObj_phi[goodTrigObjs])",
+            )
+            d_unb = d_unb.Define(
+                "unbProbeMuons_passIso0",
+                f"{isoBranch}[unbProbeMuons][0] < {isoThreshold}",
+            )
+            d_unb = muon_selections.define_muon_uT_variable(
+                d_unb, isWorZ, smooth3dsf=True, colNamePrefix="unbProbeMuons"
+            )
+            # 0=nominal, 1=failIso, 2=failHLT, 3=failID
+            # (matches systematics.insitu_category_index)
+            d_unb = d_unb.Define(
+                "unbProbeMuons_effMCcat",
+                "unbProbeMuons_passID0 ? (unbProbeMuons_passTrigger0 ? "
+                "(unbProbeMuons_passIso0 ? 0 : 1) : 2) : 3",
+            )
+            for _icat, _cat in enumerate(["nominal", "failIso", "failHLT", "failID"]):
+                results.append(
+                    d_unb.Filter(f"unbProbeMuons_effMCcat == {_icat}").HistoBoost(
+                        f"effMCprobeUnbiased_{_cat}_{_ctag}",
+                        axes_insitu_effMC,
+                        [
+                            "unbProbeMuons_eta0",
+                            "unbProbeMuons_pt0",
+                            "unbProbeMuons_charge0",
+                            "unbProbeMuons_uT0",
+                            "nominal_weight",
+                        ],
+                    )
+                )
 
     # NOTE: the in-situ central reweight W(theta_central) is applied upstream as
     # part of nominal_weight (see the insituCentralW block before exp_weight), so
@@ -1766,8 +1988,9 @@ def build_graph(df, dataset):
 
         if not dataset.is_data and not args.onlyMainHistograms:
 
-            # reco/tracking efficiency uncertainties stay from the external SF
-            # measurement (ID/HLT/Iso are handled in-situ instead)
+            # external SF efficiency uncertainties: reco/tracking only in
+            # in-situ mode (ID/HLT/Iso are handled in-situ instead), all steps
+            # in T&P mode
             df = systematics.add_muon_efficiency_unc_hists(
                 results,
                 df,
@@ -1776,7 +1999,7 @@ def build_graph(df, dataset):
                 axes,
                 cols,
                 what_analysis=thisAnalysis,
-                smooth3D=args.smooth3dsf,
+                muonCollections=("firstMuons", "secondMuons"),
                 base_name=channel,
             )
 
@@ -1788,6 +2011,7 @@ def build_graph(df, dataset):
                     axes,
                     cols,
                     what_analysis=thisAnalysis,
+                    muonCollections=("firstMuons", "secondMuons"),
                     step=es,
                     base_name=channel,
                 )

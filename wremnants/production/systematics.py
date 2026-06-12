@@ -925,60 +925,38 @@ def add_muon_efficiency_unc_hists(
     cols,
     base_name="nominal",
     what_analysis=ROOT.wrem.AnalysisType.Wmass,
-    smooth3D=False,
     singleMuonCollection="goodMuons",
+    muonCollections=("trigMuons", "nonTrigMuons"),
     customHistNameTag="",
     **kwargs,
 ):
-
+    # Each helper carries its exact per-leg operator() inputs as .muon_vars,
+    # attached at construction in muon_efficiencies_smooth (encodes the helper
+    # family, the per-step 2D/3D dispatch, and the analysis-type flags), so the
+    # input columns are assembled generically here. ``muonCollections`` names
+    # the two legs for the two-lepton analyses (e.g. ("firstMuons",
+    # "secondMuons") in the dilepton histmaker).
     if what_analysis == ROOT.wrem.AnalysisType.Wmass:
-        muon_columns_stat = [
-            f"{singleMuonCollection}_{v}" for v in ["tnpPt0", "tnpEta0", "tnpCharge0"]
-        ]
-        muon_columns_syst = [
-            f"{singleMuonCollection}_{v}"
-            for v in [
-                "tnpPt0",
-                "tnpEta0",
-                "SApt0",
-                "SAeta0",
-                "tnpCharge0",
-            ]
-        ]
+        collections = [singleMuonCollection]
     else:
-        muvars_stat = [
-            "tnpPt0",
-            "tnpEta0",
-            "tnpCharge0",
-        ]
-        muvars_syst = [
-            "tnpPt0",
-            "tnpEta0",
-            "SApt0",
-            "SAeta0",
-            "tnpCharge0",
-        ]
+        collections = list(muonCollections)
 
-        muon_columns_stat_first = [f"firstMuons_{v}" for v in muvars_stat]
-        muon_columns_stat_second = [f"secondMuons_{v}" for v in muvars_stat]
-
-        muon_columns_syst_first = [f"firstMuons_{v}" for v in muvars_syst]
-        muon_columns_syst_second = [f"secondMuons_{v}" for v in muvars_syst]
-
-        muon_columns_stat = [*muon_columns_stat_first, *muon_columns_stat_second]
-        muon_columns_syst = [*muon_columns_syst_first, *muon_columns_syst_second]
-
-    # change variables for tracking, to use standalone variables
-    muon_columns_stat_tracking = [
-        x.replace("_tnpPt0", "_SApt0").replace("_tnpEta0", "_SAeta0")
-        for x in muon_columns_stat
-    ]
+    def eff_columns(helper):
+        if not hasattr(helper, "muon_vars"):
+            raise AttributeError(
+                "Efficiency helper without per-leg input metadata (muon_vars); "
+                "it must be built by muon_efficiencies_smooth.make_muon_efficiency_helpers_smooth"
+            )
+        return [f"{c}_{v}" for c in collections for v in helper.muon_vars]
 
     for key, helper in helper_stat.items():
+        muon_columns_stat_step = eff_columns(helper)
         if "tracking" in key:
-            muon_columns_stat_step = muon_columns_stat_tracking
-        else:
-            muon_columns_stat_step = muon_columns_stat
+            # change variables for tracking, to use standalone variables
+            muon_columns_stat_step = [
+                x.replace("_tnpPt0", "_SApt0").replace("_tnpEta0", "_SAeta0")
+                for x in muon_columns_stat_step
+            ]
 
         statNameBase = "effStatTnP"
         if len(customHistNameTag):
@@ -1004,7 +982,9 @@ def add_muon_efficiency_unc_hists(
     if len(customHistNameTag):
         systNameBase += f"_{customHistNameTag}"
     df = df.Define(
-        f"{systNameBase}_weight", helper_syst, [*muon_columns_syst, "nominal_weight"]
+        f"{systNameBase}_weight",
+        helper_syst,
+        [*eff_columns(helper_syst), "nominal_weight"],
     )
     name = common.hist_name(base_name, syst=f"{systNameBase}")
     add_syst_hist(
@@ -1030,30 +1010,23 @@ def add_muon_efficiency_unc_hists_altBkg(
     base_name="nominal",
     what_analysis=ROOT.wrem.AnalysisType.Wmass,
     singleMuonCollection="goodMuons",
+    muonCollections=("trigMuons", "nonTrigMuons"),
     step="tracking",
     customHistNameTag="",
     **kwargs,
 ):
-
+    # the oneStep syst helper takes per-leg (pt, eta, charge) for all analysis
+    # types (standalone variables for the tracking step)
     if step == "tracking":
         muon_vars = ["SApt0", "SAeta0", "tnpCharge0"]
     else:
         muon_vars = ["tnpPt0", "tnpEta0", "tnpCharge0"]
 
     if what_analysis == ROOT.wrem.AnalysisType.Wmass:
-        muon_columns_syst = [f"{singleMuonCollection}_{x}" for x in muon_vars]
+        collections = [singleMuonCollection]
     else:
-        muon_columns_syst_trig = [f"firstMuons_{v}" for v in muon_vars]
-        muon_columns_syst_nonTrig = [f"secondMuons_{v}" for v in muon_vars]
-
-        if what_analysis == ROOT.wrem.AnalysisType.Wlike:
-            muon_columns_syst = [*muon_columns_syst_trig, *muon_columns_syst_nonTrig]
-        elif what_analysis == ROOT.wrem.AnalysisType.Dilepton:
-            muon_columns_syst = [*muon_columns_syst_trig, *muon_columns_syst_nonTrig]
-        else:
-            raise NotImplementedError(
-                f"add_muon_efficiency_unc_hists_altBkg: analysis {what_analysis} not implemented."
-            )
+        collections = list(muonCollections)
+    muon_columns_syst = [f"{c}_{v}" for c in collections for v in muon_vars]
 
     systNameBase = "effSystTnP_altBkg"
     if len(customHistNameTag):

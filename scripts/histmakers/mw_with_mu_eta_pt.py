@@ -411,60 +411,13 @@ axis_uTAngleCosine = hist.axis.Regular(
     20, -1, 1, name="uTAngleCosine", overflow=False, underflow=False
 )
 
-# In-situ effMC probe spectra (--makeInsituEffMC): same (eta, pt, charge, genUT)
-# binning as the dilepton histmaker so the single-leg in-situ helper reads effMC
-# with the shared convention (make_insitu_effMC.py recombines the 4 categories,
-# the helper looks up effMC via boost-hist axis.index()).
-axis_pt_failID = hist.axis.Variable(
-    [
-        26,
-        27,
-        28,
-        29,
-        30,
-        31,
-        32,
-        33,
-        34,
-        35,
-        36,
-        37,
-        38,
-        40,
-        42,
-        45,
-        50,
-        int(round(args.pt[2])),
-    ],
-    name="pt",
-    underflow=False,
-    overflow=False,
+# In-situ effMC probe spectra (--makeInsituEffMC): central (eta, pt, charge,
+# genUT) binning shared with the dilepton histmaker so the single-leg in-situ
+# helper reads effMC with the shared convention (make_insitu_effMC.py recombines
+# the 4 categories, the helper looks up effMC via boost-hist axis.index()).
+axes_insitu_effMC, cols_insitu_effMC = muon_efficiencies_insitu.make_insitu_effMC_axes(
+    args.eta[0], args.eta[1], args.eta[2], args.pt[2]
 )
-axis_genUT = hist.axis.Variable(
-    [-30, -10, -5, 0, 5, 10, 20, 40, 100],
-    name="genUT",
-    underflow=False,
-    overflow=False,
-)
-axes_insitu_effMC = [
-    hist.axis.Regular(
-        int(args.eta[0]),
-        args.eta[1],
-        args.eta[2],
-        name="eta",
-        underflow=False,
-        overflow=False,
-    ),
-    axis_pt_failID,
-    hist.axis.Regular(2, -2.0, 2.0, name="charge", underflow=False, overflow=False),
-    axis_genUT,
-]
-cols_insitu_effMC = [
-    "probeMuons_eta0",
-    "probeMuons_pt0",
-    "probeMuons_charge0",
-    "probeMuons_tnpUT0",
-]
 
 # sum those groups up in post processing
 groups_to_aggregate = args.aggregateGroups
@@ -671,35 +624,16 @@ else:
 
 logger.info(f"SF file: {args.sfFile}")
 
-# In-situ muon efficiency helper (single-leg: ID/HLT/Iso floated as Chebyshev
+# In-situ muon efficiency helpers (single-leg: ID/HLT/Iso floated as Chebyshev
 # polynomials for the single good muon). Built only when the MC-efficiency file
 # is provided; the first pass that produces it (--makeInsituEffMC) runs without.
-muon_insitu_efficiency_helper = None
-muon_insitu_central_helper = None
-insitu_parameter_labels = None
-# The in-situ central reweight folds W(theta_central) into nominal_weight, which
-# also feeds the effMCprobe_* spectra. effMC must stay iteration-independent, so
-# the effMC pre-step and an iteration reweight cannot run together.
-if args.makeInsituEffMC and args.insituSFFile is not None:
-    raise ValueError(
-        "--makeInsituEffMC and --insituSFFile are mutually exclusive: the central "
-        "reweight would distort the (iteration-independent) effMC. Compute effMC at "
-        "iteration 0 (no --insituSFFile), then reuse it for all iterations."
-    )
-if args.insituEffMCFile is not None:
-    (
-        muon_insitu_efficiency_helper,
-        muon_insitu_central_helper,
-        insitu_parameter_labels,
-    ) = muon_efficiencies_insitu.make_muon_insitu_efficiency_helper(
-        args.insituEffMCFile,
-        pt_range=(args.pt[1], args.pt[2]),
-        single_leg=True,
-        central_sf_file=args.insituSFFile,
-    )
-    logger.info(f"In-situ effMC file: {args.insituEffMCFile}")
-    if args.insituSFFile is not None:
-        logger.info(f"In-situ central SF file (iteration): {args.insituSFFile}")
+(
+    muon_insitu_efficiency_helper,
+    muon_insitu_central_helper,
+    insitu_parameter_labels,
+) = muon_efficiencies_insitu.setup_muon_insitu_helpers(
+    args.insituEffMCFile, args.insituSFFile, args.makeInsituEffMC, single_leg=True
+)
 
 muon_efficiency_helper_syst_altBkg = {}
 if not args.noScaleFactors:
@@ -1127,7 +1061,7 @@ def build_graph(df, dataset):
 
     df = muon_selections.select_veto_muons(
         df,
-        nMuons=1,
+        nMuons=-1 if args.makeInsituEffMC else 1,
         ptCut=args.vetoRecoPt,
         etaCut=args.vetoRecoEta,
         staPtCut=args.vetoRecoStaPt,
@@ -1143,7 +1077,22 @@ def build_graph(df, dataset):
     # extraction pass (--makeInsituEffMC) has no good muon at all.
     makeInsituEff = args.insituEffMCFile is not None or args.makeInsituEffMC
     if makeInsituEff and not dataset.is_data:
-        df = df.Define("probeMuons", "vetoMuons")
+        if args.makeInsituEffMC:
+            # Tag-and-probe-aligned probe collection for the in-situ efficiency method:
+            # the T&P IDIP denominator (Steve.py BasicProbe_Muons) is the good global
+            # muon WITHOUT the looseId / dxybs veto cuts, which belong to the IDIP
+            # numerator (mediumId embeds looseId). Muon_correctedCharge != -99 is kept
+            # as a technical exception: those muons have no valid corrected kinematics.
+            df = df.Define(
+                "insituProbeMuons",
+                f"Muon_isGoodGlobal && Muon_correctedCharge != -99 && Muon_correctedPt > 26 && abs(Muon_correctedEta) < 2.4",
+            )
+            # exactly one T&P-aligned probe (single-muon analog of the veto
+            # requirement); must come before any [0] indexing below
+            df = df.Filter("Sum(insituProbeMuons) == 1")
+            df = df.Define("probeMuons", "insituProbeMuons")
+        else:
+            df = df.Define("probeMuons", "vetoMuons")
         df = muon_calibration.define_corrected_reco_muon_kinematics(
             df, "probeMuons", ["pt", "eta", "phi", "charge"]
         )
@@ -1201,7 +1150,14 @@ def build_graph(df, dataset):
             df = df.Filter(
                 f"probeMuons_pt0 > {template_minpt} && probeMuons_pt0 < {template_maxpt}"
             )
-            # unbiased denominator: the probe must be a prompt postFSR gen muon
+            # unbiased denominator: the probe must be a prompt postFSR gen muon.
+            # The cone choice is not critical: tightening to DR < 0.1 (the T&P
+            # framework value) or adding a gen-pt compatibility cut changes
+            # eff_idip by <= 1e-3. The residual W-vs-T&P idip difference at
+            # high |eta| is understood instead: the T&P denominator is purified
+            # of (genuine, momentum-unreliable) PF-failure muons by the tag +
+            # mass-window requirement, and the PF-failure rate is itself
+            # process-dependent at the few-per-mille level.
             if not args.noGenMatchMC:
                 df = generator_level_definitions.define_postfsr_vars(df)
                 df = df.Filter(
@@ -1220,11 +1176,57 @@ def build_graph(df, dataset):
                 "probeMuons_eta0,probeMuons_phi0,"
                 "TrigObj_eta[GoodTrigObjs],TrigObj_phi[GoodTrigObjs])",
             )
-            # MC event weight: genWeight sign x pileup. Per-muon-kinematics
-            # factors (reco/tracking SF, prefiring) cancel in the per-bin
-            # category ratio; pileup is the one that shapes the iso efficiency.
+            # Full analysis nominal weight on the probe (matches the dilepton
+            # effMC convention): the experimental part (pileup, prefiring,
+            # vertex, reco+tracking SF on the probe) folded with the theory
+            # central correction by define_theory_weights_and_corrs. Built here
+            # rather than reusing the later nominal_weight because the fill must
+            # precede the good-muon filter (failID probes have no good muon).
+            # genWeight sign is already carried by `weight`.
             df = df.Define("weight_pu", pileup_helper, ["Pileup_nTrueInt"])
-            df = df.Define("effMC_weight", "weight*weight_pu")
+            df = df.Define("weight_vtx", vertex_helper, ["GenVtx_z", "Pileup_nTrueInt"])
+            if era == "2016PostVFP":
+                df = df.Define(
+                    "weight_newMuonPrefiringSF",
+                    muon_prefiring_helper,
+                    [
+                        "Muon_correctedEta",
+                        "Muon_correctedPt",
+                        "Muon_correctedPhi",
+                        "Muon_correctedCharge",
+                        "Muon_looseId",
+                    ],
+                )
+                weight_expr = (
+                    "weight_pu*weight_newMuonPrefiringSF*L1PreFiringWeight_ECAL_Nom"
+                )
+            else:
+                weight_expr = (
+                    "weight_pu*L1PreFiringWeight_Muon_Nom*L1PreFiringWeight_ECAL_Nom"
+                )
+            if not args.noVertexWeight:
+                weight_expr += "*weight_vtx"
+            if not args.noScaleFactors:
+                df = df.Define(
+                    "weight_fullMuonSF_withTrackingReco",
+                    muon_efficiency_helper,
+                    [
+                        "probeMuons_tnpPt0",
+                        "probeMuons_tnpEta0",
+                        "probeMuons_SApt0",
+                        "probeMuons_SAeta0",
+                        "probeMuons_tnpCharge0",
+                    ],
+                )
+                weight_expr += "*weight_fullMuonSF_withTrackingReco"
+            df = df.Define("exp_weight", weight_expr)
+            df = theory_corrections.define_theory_weights_and_corrs(
+                df,
+                dataset.name,
+                corr_helpers,
+                args,
+                helicity_smoothing_helpers=helicity_smoothing_helpers,
+            )
             # 0=nominal, 1=failIso, 2=failHLT, 3=failID
             # (matches systematics.insitu_category_index)
             df = df.Define(
@@ -1237,7 +1239,7 @@ def build_graph(df, dataset):
                     df.Filter(f"probeMuons_effMCcat == {_icat}").HistoBoost(
                         f"effMCprobe_{_cat}",
                         axes_insitu_effMC,
-                        [*cols_insitu_effMC, "effMC_weight"],
+                        [*cols_insitu_effMC, "nominal_weight"],
                     )
                 )
         return results, weightsum
@@ -2576,7 +2578,6 @@ def build_graph(df, dataset):
                     axes,
                     cols,
                     what_analysis=thisAnalysis,
-                    smooth3D=args.smooth3dsf,
                     storage_type=storage_type,
                 )
                 for es in common.muonEfficiency_altBkgSyst_effSteps:

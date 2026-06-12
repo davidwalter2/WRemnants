@@ -469,6 +469,25 @@ def make_muon_efficiency_helpers_smooth(
         helper_syst.tensor_axes = [axis_all, axis_nsyst]
         #
 
+    is_dilepton = what_analysis == ROOT.wrem.AnalysisType.Dilepton
+    # Per-leg input variables of the nominal/syst operator() (column name =
+    # f"{collection}_{var}"), attached so callers (histmakers and
+    # systematics.add_muon_efficiency_unc_hists) can assemble the input columns
+    # without knowing the helper family (full vs reco+tracking), the 3D/2D
+    # dispatch, or the analysis type. Order matches the C++ signatures in
+    # muon_efficiencies_smooth.hpp.
+    syst_muon_vars = ["tnpPt0", "tnpEta0", "SApt0", "SAeta0"]
+    if len(eff_types_3D):
+        syst_muon_vars.append("tnpUT0")
+    syst_muon_vars.append("tnpCharge0")
+    if not recotrack_only:
+        # the reco+tracking helpers take no flags
+        syst_muon_vars.append("passIso0")
+        if is_dilepton:
+            syst_muon_vars.append("passTrigger0")
+    helper.muon_vars = syst_muon_vars
+    helper_syst.muon_vars = syst_muon_vars
+
     ##############
     ## now the EFFSTAT
 
@@ -800,6 +819,18 @@ def make_muon_efficiency_helpers_smooth(
             axis_charge_def,
         ]
         helper_stat.tensor_axes = effStatTensorAxes
+        # per-leg input variables of this stat helper's operator() (see the
+        # nominal/syst muon_vars above); depends on the per-key 3D dispatch,
+        # the iso specialization, and the analysis type
+        stat_muon_vars = ["tnpPt0", "tnpEta0"]
+        if is3D:
+            stat_muon_vars.append("tnpUT0")
+        stat_muon_vars.append("tnpCharge0")
+        if "sf_iso" in effStatKey:
+            stat_muon_vars.append("passIso0")
+        if is_dilepton:
+            stat_muon_vars.append("passTrigger0")
+        helper_stat.muon_vars = stat_muon_vars
         effStat_manager[effStatKey]["helper"] = helper_stat
 
     fin.Close()
