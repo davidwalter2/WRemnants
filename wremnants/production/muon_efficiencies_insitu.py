@@ -343,6 +343,7 @@ def make_muon_insitu_efficiency_helper(
     effMC_max=insitu_effMC_max,
     single_leg=False,
     central_sf_file=None,
+    tag_effMC_file=None,
 ):
     """Build the RDF helpers for the in-situ efficiency method.
 
@@ -363,6 +364,11 @@ def make_muon_insitu_efficiency_helper(
     ``central_sf_file`` is the accumulated theta_central pkl (None -> zeros, i.e.
     iteration 0, SF = 1, == previous behaviour with W(theta)=1 and the gradient
     evaluated at SF=1).
+    ``tag_effMC_file`` is the effMC used for the TAG leg of the two-leg weight
+    model (the tag-unbiased one; with C = e_cond/e_incl the pair probability
+    factorises as C*e_probe*e_tag, so the tag-conditioned effMC belongs on the
+    probe leg only). None -> the probe file is used for both legs (previous
+    behaviour). Ignored physically by the single-leg helpers.
     """
     effMC = make_muon_insitu_effMC_helper(effMCFile)
     h_idip = effMC["idip"]
@@ -375,6 +381,13 @@ def make_muon_insitu_efficiency_helper(
         h_iso.axes[0].size,
     )
 
+    effMC_tag = (
+        make_muon_insitu_effMC_helper(tag_effMC_file) if tag_effMC_file else effMC
+    )
+    assert all(
+        effMC_tag[step].axes[0].size == n_eta for step in ("idip", "trigger", "iso")
+    ), "tag effMC eta binning differs from the probe one"
+
     theta_central = load_insitu_central(central_sf_file, n_eta, n_coeff_pt, n_coeff_ut)
     theta_vec = ROOT.std.vector("double")(theta_central)
 
@@ -383,12 +396,18 @@ def make_muon_insitu_efficiency_helper(
         ip = narf.hist_to_pyroot_boost(h_idip)
         tp = narf.hist_to_pyroot_boost(h_trig)
         sp = narf.hist_to_pyroot_boost(h_iso)
+        ip_tag = narf.hist_to_pyroot_boost(effMC_tag["idip"])
+        tp_tag = narf.hist_to_pyroot_boost(effMC_tag["trigger"])
+        sp_tag = narf.hist_to_pyroot_boost(effMC_tag["iso"])
         return helper_class[
             n_eta, n_coeff_pt, n_coeff_ut, type(ip), type(tp), type(sp)
         ](
             ROOT.std.move(ip),
             ROOT.std.move(tp),
             ROOT.std.move(sp),
+            ROOT.std.move(ip_tag),
+            ROOT.std.move(tp_tag),
+            ROOT.std.move(sp_tag),
             insitu_pt_range[0],
             insitu_pt_range[1],
             insitu_ut_range[0],
@@ -434,7 +453,7 @@ def make_muon_insitu_efficiency_helper(
 
 
 def setup_muon_insitu_helpers(
-    effMC_file, central_sf_file, make_effMC, single_leg=False
+    effMC_file, central_sf_file, make_effMC, single_leg=False, tag_effMC_file=None
 ):
     """One-stop in-situ setup shared by the histmakers: validate the CLI
     combination and build ``(tensor_helper, central_helper, labels)``, or
@@ -459,8 +478,11 @@ def setup_muon_insitu_helpers(
         effMC_file,
         single_leg=single_leg,
         central_sf_file=central_sf_file,
+        tag_effMC_file=tag_effMC_file,
     )
     logger.info(f"In-situ effMC file: {effMC_file}")
+    if tag_effMC_file is not None:
+        logger.info(f"In-situ effMC file (tag leg): {tag_effMC_file}")
     if central_sf_file is not None:
         logger.info(f"In-situ central SF file (iteration): {central_sf_file}")
     return helper, central_helper, labels

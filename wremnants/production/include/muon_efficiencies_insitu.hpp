@@ -77,14 +77,28 @@ public:
   // around the nominal == iteration 0). Otherwise the variations are
   // linearised, and the MC reweighted (via central_weight), around
   // SF = exp(s(theta_central)).
+  //
+  // Two effMC triplets: the PROBE leg uses the first (for the Z dilepton the
+  // tag-conditioned effMC, matching the tag-conditioned fit categories), the
+  // TAG leg the second (the tag-unbiased effMC). With C = e_cond/e_incl the
+  // pair probability factorises as P = C * e_probe * e_tag, so the
+  // conditioning is counted exactly once. The single-leg helpers ignore the
+  // tag triplet (pass the probe triplet twice).
   muon_insitu_efficiency_helper_base(
       HIST_IDIP &&effMC_idip, HIST_TRIG &&effMC_trig, HIST_ISO &&effMC_iso,
-      double ptmin, double ptmax, double utmin, double utmax,
-      double delta = 0.01, double effMC_max = 0.9999,
+      HIST_IDIP &&effMC_tag_idip, HIST_TRIG &&effMC_tag_trig,
+      HIST_ISO &&effMC_tag_iso, double ptmin, double ptmax, double utmin,
+      double utmax, double delta = 0.01, double effMC_max = 0.9999,
       const std::vector<double> &theta_central = {})
       : effMC_idip_(std::make_shared<const HIST_IDIP>(std::move(effMC_idip))),
         effMC_trig_(std::make_shared<const HIST_TRIG>(std::move(effMC_trig))),
         effMC_iso_(std::make_shared<const HIST_ISO>(std::move(effMC_iso))),
+        effMC_tag_idip_(
+            std::make_shared<const HIST_IDIP>(std::move(effMC_tag_idip))),
+        effMC_tag_trig_(
+            std::make_shared<const HIST_TRIG>(std::move(effMC_tag_trig))),
+        effMC_tag_iso_(
+            std::make_shared<const HIST_ISO>(std::move(effMC_tag_iso))),
         ptmin_(ptmin), ptmax_(ptmax), utmin_(utmin), utmax_(utmax),
         delta_(delta), effMC_max_(effMC_max) {
     if (theta_central.empty()) {
@@ -111,10 +125,11 @@ protected:
     std::array<double, NSF> grad;
     grad.fill(0.0);
 
-    // tag leg always passes idip and trigger (two-leg topology only)
+    // tag leg always passes idip and trigger (two-leg topology only);
+    // it uses the tag-side (unbiased) effMC triplet
     if constexpr (WithTag) {
-      accumulate(grad, tag_pt, tag_eta, tag_charge, tag_ut, IDIP, true);
-      accumulate(grad, tag_pt, tag_eta, tag_charge, tag_ut, TRIG, true);
+      accumulate(grad, tag_pt, tag_eta, tag_charge, tag_ut, IDIP, true, true);
+      accumulate(grad, tag_pt, tag_eta, tag_charge, tag_ut, TRIG, true, true);
     }
 
     switch (category) {
@@ -214,27 +229,30 @@ protected:
     expS = std::exp(s);
   }
 
-  // effMC lookup for a fail leg; returns e clamped to (0, effMC_max_], or 0.0
-  // to signal "empty effMC -> skip this step".
-  double lookup_effMC(Step step, float pt, float eta, int charge,
-                      float ut) const {
+  // effMC lookup for one leg (probe or tag triplet); returns e clamped to
+  // (0, effMC_max_], or 0.0 to signal "empty effMC -> skip this step".
+  double lookup_effMC(Step step, float pt, float eta, int charge, float ut,
+                      bool tag) const {
     double e = 0.0;
     if (step == IDIP) {
-      const int eta_i = effMC_idip_->template axis<0>().index(eta);
-      const int pt_i = effMC_idip_->template axis<1>().index(pt);
-      const int q_i = effMC_idip_->template axis<2>().index(charge);
-      e = effMC_idip_->at(eta_i, pt_i, q_i).value();
+      const auto &h = tag ? effMC_tag_idip_ : effMC_idip_;
+      const int eta_i = h->template axis<0>().index(eta);
+      const int pt_i = h->template axis<1>().index(pt);
+      const int q_i = h->template axis<2>().index(charge);
+      e = h->at(eta_i, pt_i, q_i).value();
     } else if (step == TRIG) {
-      const int eta_i = effMC_trig_->template axis<0>().index(eta);
-      const int pt_i = effMC_trig_->template axis<1>().index(pt);
-      const int q_i = effMC_trig_->template axis<2>().index(charge);
-      const int ut_i = effMC_trig_->template axis<3>().index(ut);
-      e = effMC_trig_->at(eta_i, pt_i, q_i, ut_i).value();
+      const auto &h = tag ? effMC_tag_trig_ : effMC_trig_;
+      const int eta_i = h->template axis<0>().index(eta);
+      const int pt_i = h->template axis<1>().index(pt);
+      const int q_i = h->template axis<2>().index(charge);
+      const int ut_i = h->template axis<3>().index(ut);
+      e = h->at(eta_i, pt_i, q_i, ut_i).value();
     } else { // ISO (charge-inclusive)
-      const int eta_i = effMC_iso_->template axis<0>().index(eta);
-      const int pt_i = effMC_iso_->template axis<1>().index(pt);
-      const int ut_i = effMC_iso_->template axis<2>().index(ut);
-      e = effMC_iso_->at(eta_i, pt_i, ut_i).value();
+      const auto &h = tag ? effMC_tag_iso_ : effMC_iso_;
+      const int eta_i = h->template axis<0>().index(eta);
+      const int pt_i = h->template axis<1>().index(pt);
+      const int ut_i = h->template axis<2>().index(ut);
+      e = h->at(eta_i, pt_i, ut_i).value();
     }
     if (!(e > 0.0))
       return 0.0;
@@ -250,12 +268,13 @@ protected:
   // theta_central=0 (expS=1) -> (1-eMC) (pass) / -eMC (fail). Both legs now
   // need effMC (the old pass derivative +1 was effMC-independent).
   void accumulate(std::array<double, NSF> &grad, float pt, float eta,
-                  int charge, float ut, Step step, bool pass) const {
+                  int charge, float ut, Step step, bool pass,
+                  bool tag = false) const {
     double Tpt[4], Tut[4], expS;
     int off;
     eval_leg(pt, eta, charge, ut, step, Tpt, Tut, off, expS);
 
-    double e = lookup_effMC(step, pt, eta, charge, ut);
+    double e = lookup_effMC(step, pt, eta, charge, ut, tag);
     if (e <= 0.0)
       return; // empty effMC -> no variation for this step
     const double eps = e * expS / (e * expS + (1.0 - e));
@@ -276,11 +295,11 @@ protected:
   // theta_central = 0. The closed forms are used directly (not (1-eps)/(1-e))
   // so e -> 1 is finite (the fail category is empty in MC there anyway).
   double central_factor(float pt, float eta, int charge, float ut, Step step,
-                        bool pass) const {
+                        bool pass, bool tag = false) const {
     double Tpt[4], Tut[4], expS;
     int off;
     eval_leg(pt, eta, charge, ut, step, Tpt, Tut, off, expS);
-    double e = lookup_effMC(step, pt, eta, charge, ut);
+    double e = lookup_effMC(step, pt, eta, charge, ut, tag);
     if (e <= 0.0)
       return 1.0; // empty effMC -> no reweight
     const double D = e * expS + (1.0 - e);
@@ -295,8 +314,11 @@ protected:
                         int tag_charge, float tag_ut, int category) const {
     double W = 1.0;
     if constexpr (WithTag) {
-      W *= central_factor(tag_pt, tag_eta, tag_charge, tag_ut, IDIP, true);
-      W *= central_factor(tag_pt, tag_eta, tag_charge, tag_ut, TRIG, true);
+      // tag leg uses the tag-side (unbiased) effMC triplet
+      W *=
+          central_factor(tag_pt, tag_eta, tag_charge, tag_ut, IDIP, true, true);
+      W *=
+          central_factor(tag_pt, tag_eta, tag_charge, tag_ut, TRIG, true, true);
     }
     switch (category) {
     case 0: // nominal
@@ -337,6 +359,9 @@ protected:
   std::shared_ptr<const HIST_IDIP> effMC_idip_;
   std::shared_ptr<const HIST_TRIG> effMC_trig_;
   std::shared_ptr<const HIST_ISO> effMC_iso_;
+  std::shared_ptr<const HIST_IDIP> effMC_tag_idip_;
+  std::shared_ptr<const HIST_TRIG> effMC_tag_trig_;
+  std::shared_ptr<const HIST_ISO> effMC_tag_iso_;
   double ptmin_;
   double ptmax_;
   double utmin_;
