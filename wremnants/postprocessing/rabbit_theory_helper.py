@@ -4,6 +4,7 @@ import hist
 import numpy as np
 
 from wremnants.postprocessing import syst_tools
+from wremnants.postprocessing.rabbit_helpers import decorrelateByAxes
 from wremnants.postprocessing.theory_variation_labels import (
     BC_QUARK_MASS_VARIATIONS,
     LATTICE_GAMMA_NP_UNCERTAINTIES,
@@ -73,7 +74,13 @@ class TheoryHelper(object):
 
         self.datagroups = datagroups
         corr_hists = self.datagroups.args_from_metadata("theoryCorr")
-        self.corr_hist_name = (corr_hists[0] + "_Corr") if corr_hists else ""
+        if len(corr_hists) > 1 and corr_hists[1].startswith(corr_hists[0] + "_"):
+            self._corr_sep = "_"
+        else:
+            self._corr_sep = ""
+        self.corr_hist_name = (
+            (corr_hists[0] + self._corr_sep + "Corr") if corr_hists else None
+        )
 
         self.syst_ax = "vars"
         self.corr_hist = None
@@ -150,7 +157,7 @@ class TheoryHelper(object):
         self.add_nonpert_unc(model=self.np_model)
         self.add_resum_unc(scale=self.tnp_scale)
         self.add_fixed_order_unc()
-        if "nnlojet" in self.corr_hist_name:
+        if self.corr_hist_name and "nnlojet" in self.corr_hist_name:
             self.add_stat_unc()
         # additional uncertainty for effect of shower and intrinsic kt on angular coeffs
         self.add_helicity_shower_kt_uncertainty()
@@ -1018,29 +1025,24 @@ class TheoryHelper(object):
         pdf = self.datagroups.args_from_metadata("pdfs")[0]
         pdfInfo = theory_utils.pdf_info_map("Zmumu_2016PostVFP", pdf)
         pdfName = pdfInfo["name"]
-        scale = scale if scale != -1.0 else self.pdf_inflation_factor(pdfInfo)
+        scale = (
+            scale
+            if scale != -1.0
+            else theory_utils.pdf_inflation_factor(pdfInfo, self.args.noi)
+        )
         pdf_hist = pdfName
         pdf_hist_ext = None
 
         if self.pdf_from_corr:
-            pdf_corr_hist = f"{self.corr_hist_name.replace('Corr', 'pdfvars_Corr')}"
+            pdf_corr_hist = f"{self.corr_hist_name.replace(self._corr_sep + 'Corr', self._corr_sep + 'pdfvars' + self._corr_sep + 'Corr')}"
             if pdf_corr_hist.replace(
-                "_Corr", ""
+                self._corr_sep + "Corr", ""
             ) not in self.datagroups.args_from_metadata("theoryCorr"):
                 raise RuntimeError(
                     f"PDF correction histogram {pdf_corr_hist} not found in metadata. "
                     "Cannot add PDF uncertainty from corrections!"
                 )
             pdf_hist = pdf_corr_hist
-            if pdfName == "pdfHERAPDF20":
-                pdf_hist_ext = pdf_hist.replace("HERAPDF20", "HERAPDF20EXT")
-                if pdf_hist_ext.replace(
-                    "_Corr", ""
-                ) not in self.datagroups.args_from_metadata("theoryCorr"):
-                    raise RuntimeError(
-                        f"PDF correction histogram {pdf_hist_ext} not found in metadata. "
-                        "Cannot add HERAPDF20ext uncertainty from corrections!"
-                    )
         elif pdfName == "pdfHERAPDF20":
             pdf_hist_ext = pdf_hist.replace("pdfHERAPDF20", "pdfHERAPDF20ext")
 
@@ -1117,23 +1119,33 @@ class TheoryHelper(object):
                     **tmp_pdf_args,
                 )
 
-    def add_pdf_alphas_variation(self, noi=False):
+    def add_pdf_alphas_variation(
+        self,
+        noi=False,
+        decorr_axes=[],
+        decorr_axlim=[],
+        decorr_rebin=[],
+        decorr_absval=[],
+    ):
         pdf = self.datagroups.args_from_metadata("pdfs")[0]
         pdfInfo = theory_utils.pdf_info_map("Zmumu_2016PostVFP", pdf)
         pdfName = pdfInfo["name"]
         as_range = pdfInfo["alphasRange"]
 
         if self.as_from_corr:
-            asname = f"{self.corr_hist_name.replace('Corr', 'pdfas_Corr')}"
+            asname = f"{self.corr_hist_name.replace(self._corr_sep + 'Corr', self._corr_sep + 'pdfas' + self._corr_sep + 'Corr')}"
             # alphaS from correction histograms only available for some pdf sets,
             # so fall back to CT18Z for other sets
-            if asname.replace("_Corr", "") not in self.datagroups.args_from_metadata(
-                "theoryCorr"
-            ):
-                asname = "scetlib_dyturbo_CT18Z_N3p0LL_N2LO_pdfas_Corr"
-                if asname.replace("_Corr", "") in self.datagroups.args_from_metadata(
-                    "theoryCorr"
-                ):
+            if asname.replace(
+                self._corr_sep + "Corr", ""
+            ) not in self.datagroups.args_from_metadata("theoryCorr"):
+                if self._corr_sep == "_":
+                    asname = "scetlib_dyturbo_CT18Z_N3p0LL_N2LO_pdfas_Corr"
+                else:
+                    asname = "scetlib_dyturboCT18Z_pdfasCorr"
+                if asname.replace(
+                    self._corr_sep + "Corr", ""
+                ) in self.datagroups.args_from_metadata("theoryCorr"):
                     logger.warning(
                         f"AlphaS correction histogram {asname} not found in theoryCorrs. "
                         "Falling back to default alphaS corrections scetlib_dyturbo_CT18Z_N3p0LL_N2LO_pdfasCorr."
@@ -1185,6 +1197,40 @@ class TheoryHelper(object):
         else:
             as_args["systNameReplace"] = as_replace
             as_args["skipEntries"] = [{"alphasVar": "as0118"}]
+
+        if decorr_axes:
+            missing = [a for a in decorr_axes if a not in self.datagroups.fit_axes]
+            if missing:
+                raise ValueError(
+                    f"Cannot decorrelate alphaS: axes {missing} not found in fit variables {self.datagroups.fit_axes}"
+                )
+            suffix = "".join([a.capitalize() for a in decorr_axes])
+            new_names = [f"{a}_decorr" for a in decorr_axes]
+            as_args["systAxes"] = [*as_args["systAxes"], *new_names]
+            as_args["name"] = f"pdfAlphaSDecorr{suffix}"
+            as_args["group"] = "pdfAlphaSDecorr"
+            as_args["isPoiHistDecorr"] = len(decorr_axes)
+            as_args["actionRequiresNomi"] = True
+            as_args["action"] = decorrelateByAxes
+            as_args["actionArgs"] = dict(
+                axesToDecorrNames=decorr_axes,
+                newDecorrAxesNames=new_names,
+                axlim=decorr_axlim,
+                rebin=decorr_rebin,
+                absval=decorr_absval,
+            )
+            # outNames is positional (fixed length 3) and can't handle the
+            # expanded decorrelation bins; switch to systNameReplace + skipEntries
+            # which work with any number of variations
+            if self.as_from_corr:
+                as_args.pop("outNames")
+                if as_range == "002":
+                    as_corr_replace = [("0116", "Down"), ("0120", "Up")]
+                elif as_range == "001":
+                    as_corr_replace = [("0117", "Down"), ("0119", "Up")]
+                as_args["systNameReplace"] = as_corr_replace
+                as_args["skipEntries"] = [{"vars": ".*0118"}]
+
         logger.info(f"Using alphaS variation {asname}, applying scaling of {scale}")
         self.datagroups.addSystematic(**as_args)
 
@@ -1309,16 +1355,3 @@ class TheoryHelper(object):
             passToFakes=self.propagate_to_fakes,
             outNames=_quark_mass_outnames("pdfMSHT20mcrange"),
         )
-
-    def pdf_inflation_factor(self, infoMap):
-        """Return the PDF uncertainty inflation factor for given nuisance parameters."""
-
-        if self.args.noi == ["wmass"] or self.args.noi == ["wmass", "wwidth"]:
-            return infoMap.get("inflation_factor_wmass", 1)
-        elif self.args.noi == ["alphaS"]:
-            return infoMap.get("inflation_factor_alphaS", 1)
-        else:
-            logger.debug(
-                f"No inflation factor defined for nuisance parameters {self.args.noi}, returning 1."
-            )
-            return 1

@@ -471,7 +471,7 @@ class OnesSelector(HistselectorABCD):
         h_new = h.copy()
         h_new.values()[...] = 1.0
         h_new.variances()[...] = 0.0
-        # Closure-test correction: scale the signal region template
+        # Closure-test correction: scale the signal region template.
         h_new.values()[self._signal_region_slice(h_new)] = self.global_scalefactor
         self._apply_cheb_reweight(h_new)
         return h_new
@@ -1636,8 +1636,7 @@ class FakeSelector2DExtendedABCD(FakeSelector1DExtendedABCD):
                         else h.axes[self.name_x].edges
                     )
                     all_edges = extend_edges(h.axes[self.name_x].traits, edges)
-                    finite_edges = all_edges[np.isfinite(all_edges)]
-                    axis_x_max = finite_edges[-1] if len(finite_edges) > 0 else 100.0
+                    axis_x_max = all_edges[np.isfinite(all_edges)][-1]
                 elif self.name_x in ["iso", "relIso", "relJetLeptonDiff", "dxy"]:
                     # iso and dxy have a finite lower and upper bound in the application region
                     axis_x_max = self.abcd_thresholds[self.name_x][1]
