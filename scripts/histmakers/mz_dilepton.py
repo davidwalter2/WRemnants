@@ -82,17 +82,6 @@ parser.add_argument(
     "== SF=1, current behaviour).",
 )
 parser.add_argument(
-    "--insituEffMCFileTag",
-    type=str,
-    default=None,
-    help="effMC .pkl.lz4 for the TAG leg of the in-situ weight model (all MC): "
-    "the tag-unbiased Z effMC (insitu_effMC_Zmumu_unbiased). The probe leg "
-    "uses --insituEffMCFile (the tag-conditioned effMC, matching the "
-    "tag-conditioned fit categories); with C = e_cond/e_incl the pair weight "
-    "then factorises as C*e_probe*e_tag with the conditioning counted exactly "
-    "once. Default None = use --insituEffMCFile for both legs.",
-)
-parser.add_argument(
     "--makeInsituEffMC",
     action="store_true",
     help="Emit the effMCprobe_* probe spectra (both tag-and-probe legs per "
@@ -668,7 +657,6 @@ logger.info(f"SF file: {args.sfFile}")
     args.insituEffMCFile,
     args.insituSFFile,
     args.makeInsituEffMC,
-    tag_effMC_file=args.insituEffMCFileTag,
 )
 
 muon_efficiency_helper_syst_altBkg = {}

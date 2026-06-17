@@ -6,6 +6,8 @@
 #include <cmath>
 #include <eigen3/unsupported/Eigen/CXX11/Tensor>
 #include <memory>
+#include <sstream>
+#include <stdexcept>
 #include <vector>
 
 namespace wrem {
@@ -21,27 +23,39 @@ namespace wrem {
 //
 //   xtilde_pt = 2*(clamp(pt,ptmin,ptmax)-ptmin)/(ptmax-ptmin) - 1
 //   xtilde_ut = 2*(clamp(ut,utmin,utmax)-utmin)/(utmax-utmin) - 1
-//   s_X = sum_k [, m] theta_{X,etaBin,[q],k[,m]} T_k(x_pt) [T_m(x_ut)]
+//   P_X = sum_k [, m] theta_{X,etaBin,[q],k[,m]} T_k(x_pt) [T_m(x_ut)]
 //
-// LOGIT parameterisation of the data efficiency (bounded in (0,1), so the
-// fail factor never hits the (1 - SF*eMC) -> 0 singularity): with the MC
-// efficiency eMC = effMC_X(pt,eta,q[,ut]) (clamped to (0, effMC_max] so that
-// 1-eMC > 0), expS = exp(s_X), and the common denominator
-//   D = eMC*expS + (1 - eMC),
-// the data efficiency is  eps = eMC*expS / D = sigmoid(s + logit(eMC)) in
-// (0,1). A leg PASSING step X contributes  f_pass = expS/D ( = eps/eMC );
-// FAILING contributes  f_fail = 1/D ( = (1-eps)/(1-eMC) ). At theta = 0:
-// expS=1, D=1, every factor = 1 -> nominal unchanged.
+// LINEAR parameterisation: the data/MC scale factor of a PASSING leg is the
+// Chebyshev polynomial directly,
+//   f_pass = 1 + P_X,
+// UNRESTRICTED (P may push the implied data efficiency outside [0,1]). This
+// makes the passing-leg weight independent of the MC efficiency, so the fitted
+// coefficients are a pure data/MC ratio that transfers across analyses. With
+// the MC efficiency eMC = effMC_X(pt,eta,q[,ut]) (clamped to (0, effMC_max] so
+// 1-eMC > 0), the implied data efficiency is eMC*(1+P) and a FAILING leg
+// contributes the ratio of fail efficiencies
+//   f_fail = (1 - eMC*(1+P)) / (1 - eMC).
+// effMC therefore enters ONLY the fail factor: each histmaker uses its own MC
+// (W effMC for the single-muon analysis, Z tag-and-probe effMC for the
+// dilepton). The dilepton tag leg always passes idip & trigger, so its weight
+// (1+P_idip)(1+P_trig) is MC-free -- there is a single effMC triplet, the
+// probe's. At theta = 0: f_pass = f_fail = 1 -> nominal unchanged.
+//
+// NO safety net: where the data efficiency reaches/exceeds 1
+// (1 - eMC*(1+P) <= 0) or 1 + P <= 0, the helper THROWS (the run aborts) rather
+// than clamping -- a deliberate probe of whether the data are precise enough to
+// keep P inside the physical region. The old logit form bounded eps in (0,1)
+// and avoided this singularity at the cost of an eMC-dependent f_pass.
 //
 // rabbit treats every output-tensor bin as an independent linearised
 // (log-normal) nuisance around the nominal. We store per coefficient the
 // analytic first-order response:
 //   res(c) = w_nom * exp( delta * d lnW / d theta_c )
-// with d ln f / d s = (1 - eps) (pass) or -eps (fail) -- both in [-1,1], so the
-// linearisation is well-conditioned and NO clamp on the gradient is needed (the
-// old exp(s) form had a divergent fail derivative -SF*eMC/(1-SF*eMC)).
-// Coefficients are unconstrained, so delta only sets nuisance units
-// (theta_c = delta * n_c). effMC is clamped to (0, effMC_max].
+// with, per step, d ln f / d theta_c = basis_c / (1+P) (pass) or
+// -eMC*basis_c / (1 - eMC*(1+P)) (fail), basis_c = T_k(x_pt) [* T_m(x_ut)].
+// The fail derivative ~ eMC/(1-eMC) grows at high efficiency (no longer bounded
+// by the old |d ln f / d s| <= 1), so delta may need retuning. Coefficients are
+// unconstrained, so delta only sets nuisance units (theta_c = delta * n_c).
 //
 // category: 0 = nominal, 1 = failIso, 2 = failHLT, 3 = failID.
 //
@@ -76,29 +90,19 @@ public:
   // coefficients for the iterative fit. Empty -> all zero (SF=1, linearise
   // around the nominal == iteration 0). Otherwise the variations are
   // linearised, and the MC reweighted (via central_weight), around
-  // SF = exp(s(theta_central)).
+  // f_pass = 1 + P(theta_central).
   //
-  // Two effMC triplets: the PROBE leg uses the first (for the Z dilepton the
-  // tag-conditioned effMC, matching the tag-conditioned fit categories), the
-  // TAG leg the second (the tag-unbiased effMC). With C = e_cond/e_incl the
-  // pair probability factorises as P = C * e_probe * e_tag, so the
-  // conditioning is counted exactly once. The single-leg helpers ignore the
-  // tag triplet (pass the probe triplet twice).
+  // A single effMC triplet (the probe's): it enters only the fail factor, and
+  // the dilepton tag leg always passes (its weight 1+P is MC-free), so no
+  // separate tag-side effMC is needed.
   muon_insitu_efficiency_helper_base(
       HIST_IDIP &&effMC_idip, HIST_TRIG &&effMC_trig, HIST_ISO &&effMC_iso,
-      HIST_IDIP &&effMC_tag_idip, HIST_TRIG &&effMC_tag_trig,
-      HIST_ISO &&effMC_tag_iso, double ptmin, double ptmax, double utmin,
-      double utmax, double delta = 0.01, double effMC_max = 0.9999,
+      double ptmin, double ptmax, double utmin, double utmax,
+      double delta = 0.01, double effMC_max = 0.9999,
       const std::vector<double> &theta_central = {})
       : effMC_idip_(std::make_shared<const HIST_IDIP>(std::move(effMC_idip))),
         effMC_trig_(std::make_shared<const HIST_TRIG>(std::move(effMC_trig))),
         effMC_iso_(std::make_shared<const HIST_ISO>(std::move(effMC_iso))),
-        effMC_tag_idip_(
-            std::make_shared<const HIST_IDIP>(std::move(effMC_tag_idip))),
-        effMC_tag_trig_(
-            std::make_shared<const HIST_TRIG>(std::move(effMC_tag_trig))),
-        effMC_tag_iso_(
-            std::make_shared<const HIST_ISO>(std::move(effMC_tag_iso))),
         ptmin_(ptmin), ptmax_(ptmax), utmin_(utmin), utmax_(utmax),
         delta_(delta), effMC_max_(effMC_max) {
     if (theta_central.empty()) {
@@ -125,11 +129,11 @@ protected:
     std::array<double, NSF> grad;
     grad.fill(0.0);
 
-    // tag leg always passes idip and trigger (two-leg topology only);
-    // it uses the tag-side (unbiased) effMC triplet
+    // tag leg always passes idip and trigger (two-leg topology only); the
+    // passing factor 1+P is MC-free, so no effMC is read for it
     if constexpr (WithTag) {
-      accumulate(grad, tag_pt, tag_eta, tag_charge, tag_ut, IDIP, true, true);
-      accumulate(grad, tag_pt, tag_eta, tag_charge, tag_ut, TRIG, true, true);
+      accumulate(grad, tag_pt, tag_eta, tag_charge, tag_ut, IDIP, true);
+      accumulate(grad, tag_pt, tag_eta, tag_charge, tag_ut, TRIG, true);
     }
 
     switch (category) {
@@ -156,8 +160,7 @@ protected:
       break;
     }
 
-    // delta*grad is bounded by construction (|d ln f/ds| <= 1, |T| <= 1), so no
-    // overflow guard on the exponent is needed.
+    // store the per-coefficient log-normal response w_nom * exp(delta*dlnW/dt)
     for (int i = 0; i < NSF; ++i) {
       if (grad[i] != 0.0)
         res(i) = nominal_weight * std::exp(delta_ * grad[i]);
@@ -165,13 +168,12 @@ protected:
     return res;
   }
 
-  // Compute the Chebyshev factors Tpt/Tut, the flat block offset, and
-  // expS = exp(clamp(s(theta_central),±30)) for one leg/step (s is the log of
-  // the SF in the old basis; here it is the logit shift). Shared by accumulate
-  // (gradient) and central_factor (reweight) so both linearise around the SAME
-  // point -> self-consistent fit.
+  // Compute the Chebyshev factors Tpt/Tut, the flat block offset, and the
+  // polynomial value Pval = P(theta_central) for one leg/step (the passing SF
+  // is 1+Pval). Shared by accumulate (gradient) and central_factor (reweight)
+  // so both linearise around the SAME point -> self-consistent fit.
   void eval_leg(float pt, float eta, int charge, float ut, Step step,
-                double Tpt[4], double Tut[4], int &off, double &expS) const {
+                double Tpt[4], double Tut[4], int &off, double &Pval) const {
     double p = pt;
     if (p < ptmin_)
       p = ptmin_;
@@ -222,37 +224,31 @@ protected:
         for (int m = 0; m < NCoeffUt; ++m)
           s += theta_central_[off + k * NCoeffUt + m] * Tpt[k] * Tut[m];
     }
-    if (s > 30.0)
-      s = 30.0;
-    if (s < -30.0)
-      s = -30.0;
-    expS = std::exp(s);
+    Pval = s;
   }
 
-  // effMC lookup for one leg (probe or tag triplet); returns e clamped to
-  // (0, effMC_max_], or 0.0 to signal "empty effMC -> skip this step".
-  double lookup_effMC(Step step, float pt, float eta, int charge, float ut,
-                      bool tag) const {
+  // effMC lookup for the probe leg; returns e clamped to (0, effMC_max_], or
+  // 0.0 to signal "empty effMC -> skip this step". Only the fail factor reads
+  // effMC.
+  double lookup_effMC(Step step, float pt, float eta, int charge,
+                      float ut) const {
     double e = 0.0;
     if (step == IDIP) {
-      const auto &h = tag ? effMC_tag_idip_ : effMC_idip_;
-      const int eta_i = h->template axis<0>().index(eta);
-      const int pt_i = h->template axis<1>().index(pt);
-      const int q_i = h->template axis<2>().index(charge);
-      e = h->at(eta_i, pt_i, q_i).value();
+      const int eta_i = effMC_idip_->template axis<0>().index(eta);
+      const int pt_i = effMC_idip_->template axis<1>().index(pt);
+      const int q_i = effMC_idip_->template axis<2>().index(charge);
+      e = effMC_idip_->at(eta_i, pt_i, q_i).value();
     } else if (step == TRIG) {
-      const auto &h = tag ? effMC_tag_trig_ : effMC_trig_;
-      const int eta_i = h->template axis<0>().index(eta);
-      const int pt_i = h->template axis<1>().index(pt);
-      const int q_i = h->template axis<2>().index(charge);
-      const int ut_i = h->template axis<3>().index(ut);
-      e = h->at(eta_i, pt_i, q_i, ut_i).value();
+      const int eta_i = effMC_trig_->template axis<0>().index(eta);
+      const int pt_i = effMC_trig_->template axis<1>().index(pt);
+      const int q_i = effMC_trig_->template axis<2>().index(charge);
+      const int ut_i = effMC_trig_->template axis<3>().index(ut);
+      e = effMC_trig_->at(eta_i, pt_i, q_i, ut_i).value();
     } else { // ISO (charge-inclusive)
-      const auto &h = tag ? effMC_tag_iso_ : effMC_iso_;
-      const int eta_i = h->template axis<0>().index(eta);
-      const int pt_i = h->template axis<1>().index(pt);
-      const int ut_i = h->template axis<2>().index(ut);
-      e = h->at(eta_i, pt_i, ut_i).value();
+      const int eta_i = effMC_iso_->template axis<0>().index(eta);
+      const int pt_i = effMC_iso_->template axis<1>().index(pt);
+      const int ut_i = effMC_iso_->template axis<2>().index(ut);
+      e = effMC_iso_->at(eta_i, pt_i, ut_i).value();
     }
     if (!(e > 0.0))
       return 0.0;
@@ -262,48 +258,65 @@ protected:
   }
 
   // Accumulate the linearised gradient dlnW/dtheta_c at theta_central for one
-  // leg/step. Under the logit parameterisation both derivatives are bounded:
-  //   d ln f / d s = (1 - eps) (pass) or -eps (fail),
-  // with eps = eMC*expS/(eMC*expS + 1-eMC) the data efficiency in (0,1). At
-  // theta_central=0 (expS=1) -> (1-eMC) (pass) / -eMC (fail). Both legs now
-  // need effMC (the old pass derivative +1 was effMC-independent).
+  // leg/step. With basis_c = T_k(x_pt) [* T_m(x_ut)] and P = P(theta_central):
+  //   pass: d ln(1+P)/dtheta_c               = basis_c / (1+P)   (MC-free)
+  //   fail: d ln[(1-eMC(1+P))/(1-eMC)]/dt_c  = -eMC*basis_c / (1 - eMC*(1+P))
+  // Throws if the linearisation point is already unphysical (1+P <= 0, or the
+  // implied data efficiency eMC*(1+P) >= 1).
   void accumulate(std::array<double, NSF> &grad, float pt, float eta,
-                  int charge, float ut, Step step, bool pass,
-                  bool tag = false) const {
-    double Tpt[4], Tut[4], expS;
+                  int charge, float ut, Step step, bool pass) const {
+    double Tpt[4], Tut[4], Pval;
     int off;
-    eval_leg(pt, eta, charge, ut, step, Tpt, Tut, off, expS);
+    eval_leg(pt, eta, charge, ut, step, Tpt, Tut, off, Pval);
 
-    double e = lookup_effMC(step, pt, eta, charge, ut, tag);
-    if (e <= 0.0)
-      return; // empty effMC -> no variation for this step
-    const double eps = e * expS / (e * expS + (1.0 - e));
-    const double dlnf_ds = pass ? (1.0 - eps) : -eps;
+    double dfac;
+    if (pass) {
+      const double fp = 1.0 + Pval;
+      if (fp <= 0.0)
+        throw_unphysical(step, pt, eta, /*e=*/0.0, Pval, true);
+      dfac = 1.0 / fp; // independent of effMC
+    } else {
+      const double e = lookup_effMC(step, pt, eta, charge, ut);
+      if (e <= 0.0)
+        return; // empty effMC -> no variation for this step
+      const double den = 1.0 - e * (1.0 + Pval);
+      if (den <= 0.0)
+        throw_unphysical(step, pt, eta, e, Pval, false);
+      dfac = -e / den;
+    }
 
     if (step == IDIP) {
       for (int k = 0; k < NCoeffPt; ++k)
-        grad[off + k] += Tpt[k] * dlnf_ds;
+        grad[off + k] += Tpt[k] * dfac;
     } else {
       for (int k = 0; k < NCoeffPt; ++k)
         for (int m = 0; m < NCoeffUt; ++m)
-          grad[off + k * NCoeffUt + m] += Tpt[k] * Tut[m] * dlnf_ds;
+          grad[off + k * NCoeffUt + m] += Tpt[k] * Tut[m] * dfac;
     }
   }
 
-  // Central per-leg/step factor f_X(theta_central): logit closed forms
-  // f_pass = expS/D, f_fail = 1/D with D = e*expS + (1-e). Equals 1 at
-  // theta_central = 0. The closed forms are used directly (not (1-eps)/(1-e))
-  // so e -> 1 is finite (the fail category is empty in MC there anyway).
+  // Central per-leg/step factor f_X(theta_central):
+  //   f_pass = 1 + P   (MC-free),   f_fail = (1 - eMC*(1+P)) / (1 - eMC).
+  // Equals 1 at theta_central = 0. Throws on an unphysical linearisation point
+  // (same conditions as accumulate).
   double central_factor(float pt, float eta, int charge, float ut, Step step,
-                        bool pass, bool tag = false) const {
-    double Tpt[4], Tut[4], expS;
+                        bool pass) const {
+    double Tpt[4], Tut[4], Pval;
     int off;
-    eval_leg(pt, eta, charge, ut, step, Tpt, Tut, off, expS);
-    double e = lookup_effMC(step, pt, eta, charge, ut, tag);
+    eval_leg(pt, eta, charge, ut, step, Tpt, Tut, off, Pval);
+    if (pass) {
+      const double fp = 1.0 + Pval;
+      if (fp <= 0.0)
+        throw_unphysical(step, pt, eta, /*e=*/0.0, Pval, true);
+      return fp;
+    }
+    const double e = lookup_effMC(step, pt, eta, charge, ut);
     if (e <= 0.0)
       return 1.0; // empty effMC -> no reweight
-    const double D = e * expS + (1.0 - e);
-    return pass ? (expS / D) : (1.0 / D);
+    const double den = 1.0 - e * (1.0 + Pval);
+    if (den <= 0.0)
+      throw_unphysical(step, pt, eta, e, Pval, false);
+    return den / (1.0 - e);
   }
 
   // Central MC reweight W(theta_central) = product of per-leg/step factors over
@@ -314,11 +327,9 @@ protected:
                         int tag_charge, float tag_ut, int category) const {
     double W = 1.0;
     if constexpr (WithTag) {
-      // tag leg uses the tag-side (unbiased) effMC triplet
-      W *=
-          central_factor(tag_pt, tag_eta, tag_charge, tag_ut, IDIP, true, true);
-      W *=
-          central_factor(tag_pt, tag_eta, tag_charge, tag_ut, TRIG, true, true);
+      // tag leg always passes: weight 1+P, MC-free
+      W *= central_factor(tag_pt, tag_eta, tag_charge, tag_ut, IDIP, true);
+      W *= central_factor(tag_pt, tag_eta, tag_charge, tag_ut, TRIG, true);
     }
     switch (category) {
     case 0: // nominal
@@ -350,18 +361,30 @@ protected:
     default:
       break;
     }
-    // W is a product of bounded positive factors (f_pass in (0,1/e],
-    // f_fail in (0,1/(1-e)], with expS bounded by the +-30 clamp in eval_leg),
-    // so it stays finite and positive without an explicit bound.
+    // Each factor is checked positive in central_factor (throws otherwise), so
+    // the product W stays finite and positive.
     return W;
+  }
+
+  // Fail-loudly on an unphysical linearisation point. Builds an informative
+  // message and throws; never returns.
+  [[noreturn]] void throw_unphysical(Step step, float pt, float eta, double e,
+                                     double Pval, bool pass) const {
+    const char *sname = (step == IDIP)   ? "idip"
+                        : (step == TRIG) ? "trigger"
+                                         : "iso";
+    std::ostringstream os;
+    os << "muon_insitu_efficiency: unphysical " << (pass ? "pass" : "fail")
+       << " factor for step " << sname << " at pt=" << pt << " eta=" << eta
+       << " effMC=" << e << " P=" << Pval << " -> "
+       << (pass ? "1+P <= 0" : "data efficiency effMC*(1+P) >= 1")
+       << " (in-situ SF outside the physical region)";
+    throw std::runtime_error(os.str());
   }
 
   std::shared_ptr<const HIST_IDIP> effMC_idip_;
   std::shared_ptr<const HIST_TRIG> effMC_trig_;
   std::shared_ptr<const HIST_ISO> effMC_iso_;
-  std::shared_ptr<const HIST_IDIP> effMC_tag_idip_;
-  std::shared_ptr<const HIST_TRIG> effMC_tag_trig_;
-  std::shared_ptr<const HIST_ISO> effMC_tag_iso_;
   double ptmin_;
   double ptmax_;
   double utmin_;
