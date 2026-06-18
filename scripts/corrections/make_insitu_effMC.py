@@ -600,6 +600,27 @@ def _smooth_eval_cell(process, step, i_eta, j_q, pt_vals, j_ut=None):
     return np.where(wsum > 0, (e2 * w).sum(axis=1) / np.maximum(wsum, 1e-9), np.nan)
 
 
+def _smooth_grid_cell(process, step, i_eta, j_q, pt_vals=None, ut_vals=None):
+    """Smoothed effMC of one fitted cell on a (pt_vals x ut_vals) grid (the bin
+    centers by default), i.e. expit(c @ B(pt, uT)) without the uT averaging of
+    _smooth_eval_cell. Returns ndarray (len(pt_vals), len(ut_vals)) or None if
+    the cell has no fit. uT-dependent steps only (idip has no uT)."""
+    pd = process_data[process]
+    c = pd.get("smooth_coeffs", {}).get(step, {}).get((i_eta, j_q))
+    if c is None or step == "idip":
+        return None
+    nk, nm = args.smoothCoeffPt, args.smoothCoeffUt
+    _, pt_ax_p, _, ut_ax_p = pd["axes"]
+    pt_vals = pt_ax_p.centers if pt_vals is None else np.asarray(pt_vals, dtype=float)
+    ut_vals = ut_ax_p.centers if ut_vals is None else np.asarray(ut_vals, dtype=float)
+    Tp = _cheb_basis(_cheb_x(pt_vals, *insitu_pt_range), nk)  # (nk, npt)
+    Tu = _cheb_basis(_cheb_x(ut_vals, *insitu_ut_range), nm)  # (nm, nut)
+    B = (Tp[:, None, :, None] * Tu[None, :, None, :]).reshape(
+        nk * nm, pt_vals.size * ut_vals.size
+    )
+    return expit(c @ B).reshape(pt_vals.size, ut_vals.size)
+
+
 # Compute effMC for every requested process
 process_data = {}
 for process in args.process:
@@ -829,6 +850,16 @@ def make_effMC_plots(plotdir):
             process. Only for the uT-dependent steps (trigger, iso); these are
             the cells entering the (pT, uT) parameterisation. No T&P overlay
             (the external T&P efficiencies are uT-integrated).
+
+        <plotdir>/<step>/per_cell_pt/eta<i>/effMC_<step>_ut_eta<i>_pt<j>[_q<tag>].{pdf,png}
+            Transpose of per_cell_ut: eff(uT) at a fixed (eta, pT) cell (and
+            charge), one curve per process, smooth overlay at the pT bin center.
+            uT-dependent steps only.
+
+        <plotdir>/<step>/per_cell_2d/effMC_<step>_2d_eta<i>[_q<tag>].{pdf,png}
+            2D eff(pT, uT) map per (eta, charge) cell for the reference process.
+            With --smooth: raw | smoothed | pull = (smooth-raw)/sigma side by
+            side, to localise mis-description. uT-dependent steps only.
 
     Per-step shared y-axis range across (cells × processes × charges) so the
     plots are directly comparable. Dashed unity line on every figure.
@@ -1186,6 +1217,205 @@ def make_effMC_plots(plotdir):
                         args=args,
                         analysis_meta_info=input_meta_local,
                     )
+
+        # ---- per-(eta, pt, [q]) eff(uT) cells (uT-dependent steps only) ----
+        # Transpose of per_cell_ut: fix a pT slice and show the uT dependence,
+        # one subfolder per eta bin, one figure per pT bin (x charge for the
+        # charge-dependent steps). No T&P overlay (external T&P is uT-integrated).
+        pt_ax_ref = _proc_axis(ref_proc, "pt")
+        for i_eta in range(eta_ax.size):
+            eta_dir = os.path.join(step_dir, "per_cell_pt", f"eta{i_eta:02d}")
+            os.makedirs(eta_dir, exist_ok=True)
+            eta_lo, eta_hi = eta_ax.edges[i_eta], eta_ax.edges[i_eta + 1]
+            eta_text = f"${eta_lo:+.2f}\\,\\leq\\,\\eta\\,<\\,{eta_hi:+.2f}$"
+            for j_pt in range(pt_ax_ref.size):
+                pt_lo, pt_hi = pt_ax_ref.edges[j_pt], pt_ax_ref.edges[j_pt + 1]
+                if pt_lo >= args.plotPtRange[1] or pt_hi <= args.plotPtRange[0]:
+                    continue  # pT bin outside the displayed range
+                pt_text = f"${pt_lo:.0f}\\,\\leq\\,p_T\\,<\\,{pt_hi:.0f}$ GeV"
+                cell_iter = range(charge_ax.size) if charge_dep else [None]
+                for j_q in cell_iter:
+                    fig, ax = plt.subplots(figsize=(8, 6))
+                    for process in procs_present:
+                        ut_ax_p = _proc_axis(process, "genUT")
+                        pt_ax_p = _proc_axis(process, "pt")
+                        # nearest pT bin of this process to the reference center
+                        jp = int(
+                            np.argmin(np.abs(pt_ax_p.centers - pt_ax_ref.centers[j_pt]))
+                        )
+                        if j_q is not None:
+                            y = eff_ut[process][i_eta, jp, j_q, :]
+                            v = var_ut[process][i_eta, jp, j_q, :]
+                        else:
+                            y = eff_ut[process][i_eta, jp, :]
+                            v = var_ut[process][i_eta, jp, :]
+                        err = np.sqrt(np.maximum(v, 0.0))
+                        color = _proc_color(process)
+                        ax.step(
+                            ut_ax_p.edges,
+                            np.concatenate([y[:1], y]),
+                            where="pre",
+                            color=color,
+                            linestyle=_proc_linestyle(process),
+                            label=_proc_label(process),
+                        )
+                        ax.errorbar(
+                            ut_ax_p.centers,
+                            y,
+                            yerr=err,
+                            fmt="none",
+                            ecolor=color,
+                            elinewidth=1.0,
+                            capsize=0,
+                        )
+                        if args.smooth:
+                            ut_fine = np.linspace(
+                                ut_ax_p.edges[0], ut_ax_p.edges[-1], 200
+                            )
+                            grid = _smooth_grid_cell(
+                                process,
+                                step,
+                                i_eta,
+                                j_q,
+                                pt_vals=[pt_ax_p.centers[jp]],
+                                ut_vals=ut_fine,
+                            )
+                            if grid is not None:
+                                ax.plot(
+                                    ut_fine,
+                                    grid[0],
+                                    color=color,
+                                    linewidth=1.2,
+                                    alpha=0.85,
+                                )
+                    if j_q is not None:
+                        qkey = int(round(charge_ax.centers[j_q]))
+                        tag, qlabel = charge_tags.get(qkey, (str(qkey), f"q={qkey}"))
+                        annot = f"{qlabel}, {pt_text}, {eta_text}"
+                        suffix = f"_q{tag}"
+                    else:
+                        annot = f"{pt_text}, {eta_text}"
+                        suffix = ""
+                    ax.text(
+                        0.04,
+                        0.03,
+                        annot,
+                        transform=ax.transAxes,
+                        ha="left",
+                        va="bottom",
+                        fontsize=18,
+                    )
+                    ax.set_xlabel(axis_xlabels["genUT"])
+                    ax.set_ylabel(f"MC efficiency ({step})")
+                    ax.set_ylim(ymin, ymax)
+                    _draw_unity_line(ax)
+                    ax.legend(loc="upper left", ncol=2, frameon=False)
+                    plot_tools.add_decor(ax, "CMS", None, data=False, lumi=None, loc=0)
+                    plot_name = f"effMC_{step}_ut_eta{i_eta:02d}_pt{j_pt:02d}{suffix}"
+                    plot_tools.save_pdf_and_png(eta_dir, plot_name)
+                    plt.close(fig)
+                    output_tools.write_index_and_log(
+                        eta_dir,
+                        plot_name,
+                        args=args,
+                        analysis_meta_info=input_meta_local,
+                    )
+
+        # ---- 2D eff(pT, uT) maps per (eta, [q]) cell, reference process ----
+        # raw measured efficiency; with --smooth also the smoothed surface and
+        # the pull (smooth-raw)/sigma, side by side, to localise mis-description.
+        twod_dir = os.path.join(step_dir, "per_cell_2d")
+        os.makedirs(twod_dir, exist_ok=True)
+        pt_ax_r = _proc_axis(ref_proc, "pt")
+        ut_ax_r = _proc_axis(ref_proc, "genUT")
+        _e = eff_ut[ref_proc]
+        _m = (_e > 0) & (_e < 1)
+        evmin = float(_e[_m].min()) if _m.any() else 0.0
+        evmax = float(_e[_m].max()) if _m.any() else 1.0
+        for i_eta in range(eta_ax.size):
+            eta_lo, eta_hi = eta_ax.edges[i_eta], eta_ax.edges[i_eta + 1]
+            eta_text = f"${eta_lo:+.2f}\\,\\leq\\,\\eta\\,<\\,{eta_hi:+.2f}$"
+            cell_iter = range(charge_ax.size) if charge_dep else [None]
+            for j_q in cell_iter:
+                if j_q is not None:
+                    raw = eff_ut[ref_proc][i_eta, :, j_q, :]
+                    vraw = var_ut[ref_proc][i_eta, :, j_q, :]
+                    qkey = int(round(charge_ax.centers[j_q]))
+                    tag, qlabel = charge_tags.get(qkey, (str(qkey), f"q={qkey}"))
+                    annot = f"{qlabel}, {eta_text}"
+                    suffix = f"_q{tag}"
+                else:
+                    raw = eff_ut[ref_proc][i_eta, :, :]
+                    vraw = var_ut[ref_proc][i_eta, :, :]
+                    annot = eta_text
+                    suffix = ""
+                panels = [
+                    ("raw eff", raw, "viridis", (evmin, evmax), f"MC eff ({step})")
+                ]
+                if args.smooth:
+                    grid = _smooth_grid_cell(ref_proc, step, i_eta, j_q)
+                    if grid is not None:
+                        sig = np.sqrt(np.maximum(vraw, 0.0))
+                        with np.errstate(divide="ignore", invalid="ignore"):
+                            pull = np.where(sig > 0, (grid - raw) / sig, np.nan)
+                        panels.append(
+                            (
+                                "smoothed",
+                                grid,
+                                "viridis",
+                                (evmin, evmax),
+                                f"smoothed eff ({step})",
+                            )
+                        )
+                        panels.append(
+                            (
+                                "pull",
+                                pull,
+                                "RdBu_r",
+                                (-5.0, 5.0),
+                                r"(smooth$-$raw)/$\sigma$",
+                            )
+                        )
+                fig, axes = plt.subplots(
+                    1, len(panels), figsize=(6.0 * len(panels), 5.0), squeeze=False
+                )
+                for ax, (title, arr, cmap, (vmn, vmx), clab) in zip(axes[0], panels):
+                    if title == "pull":
+                        masked = np.ma.masked_invalid(arr)
+                    else:
+                        masked = np.ma.masked_where(~((arr > 0) & (arr < 1)), arr)
+                    mesh = ax.pcolormesh(
+                        pt_ax_r.edges,
+                        ut_ax_r.edges,
+                        masked.T,
+                        cmap=cmap,
+                        vmin=vmn,
+                        vmax=vmx,
+                    )
+                    fig.colorbar(mesh, ax=ax, label=clab)
+                    ax.set_xlabel(axis_xlabels["pt"])
+                    ax.set_ylabel(axis_xlabels["genUT"])
+                    ax.set_xlim(*args.plotPtRange)
+                    ax.set_title(title)
+                axes[0][0].text(
+                    0.04,
+                    0.94,
+                    annot,
+                    transform=axes[0][0].transAxes,
+                    ha="left",
+                    va="top",
+                    fontsize=14,
+                )
+                fig.tight_layout()
+                plot_name = f"effMC_{step}_2d_eta{i_eta:02d}{suffix}"
+                plot_tools.save_pdf_and_png(twod_dir, plot_name)
+                plt.close(fig)
+                output_tools.write_index_and_log(
+                    twod_dir,
+                    plot_name,
+                    args=args,
+                    analysis_meta_info=input_meta_local,
+                )
 
     logger.info(f"Wrote effMC plots to {outdir}")
     if output_tools.is_eosuser_path(plotdir) and args.eoscp:
