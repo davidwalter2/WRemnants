@@ -1,6 +1,8 @@
 import argparse
 import os
+import pickle
 
+import lz4.frame
 import matplotlib.pyplot as plt
 import numpy as np
 from numpy.polynomial import chebyshev as C
@@ -8,29 +10,30 @@ from numpy.polynomial import chebyshev as C
 from rabbit.io_tools import get_fitresult
 from wremnants.production.muon_efficiencies_insitu import (
     insitu_delta,
-    insitu_effMC_max,
     insitu_n_coeff_pt,
     insitu_n_coeff_ut,
     insitu_parameter_labels,
     insitu_pt_range,
     insitu_ut_range,
     load_insitu_central,
-    make_muon_insitu_effMC_helper,
 )
 from wums import logging, output_tools, plot_tools
 
 # Postfit diagnostic for the in-situ tag-and-probe muon efficiency fit.
 #
-# The fit floats the ID/HLT/Iso data/MC scale factors as Chebyshev polynomials
-#   SF_X(pt[,uT]) = exp( sum_{k,m} theta_{X,eta,[q],k,m} T_k(x_pt) T_m(x_uT) ),
-# with theta = theta_central + delta * n_hat (n_hat = fitted nuisance). The
+# The fit floats the ID/HLT/Iso data/MC scale factors as Chebyshev polynomials,
+# with the passing-leg SF the polynomial directly (linear parameterisation):
+#   SF_X(pt[,uT]) = 1 + P_X,  P_X = sum_{k,m} theta_{X,eta,k,m} T_k(x_pt) T_m(x_uT),
+# with theta = theta_central + delta * n_hat (n_hat = fitted nuisance). The SF is
+# MC-independent (effMC enters only the failing factor, not plotted here). The
 # *marginal* per-coefficient uncertainties are large and strongly correlated
 # within each (eta, charge) block, so they are not the meaningful quantity --
 # the SF (a fixed linear combination of the coefficients) is what the data
-# constrains. This script propagates the FULL parameter covariance into the SF
-# band sigma_SF(pt[,uT]) and overlays the external tag-and-probe SF
-# (= EffData2D / EffMC2D), in the same per-(eta, charge) pt-cell layout as the
-# effMC diagnostic plots (make_insitu_effMC.py).
+# constrains. Since SF is linear in theta, the band is sigma_SF = sqrt(B^T Cov B).
+# This script propagates the FULL parameter covariance into sigma_SF(pt[,uT]) and
+# overlays the external tag-and-probe SF (= EffData2D / EffMC2D), in the same
+# per-(eta, charge) pt-cell layout as the effMC diagnostic plots
+# (make_insitu_effMC.py).
 
 logger = logging.child_logger(__name__)
 
@@ -137,22 +140,11 @@ def build_blocks(fitresult, prev_file, pt_range):
 
     blocks = {}
     for step, info in STEP_INFO.items():
-        pref, has_ut = info["prefix"], info["has_ut"]
         charges = ("minus", "plus") if info["charge"] else (None,)
-        nk, nm = insitu_n_coeff_pt, (insitu_n_coeff_ut if has_ut else 1)
         blocks[step] = {}
         for b in range(n_eta):
             for q in charges:
-                names = []
-                for k in range(nk):
-                    for m in range(nm):
-                        n = f"{pref}_eta{b}"
-                        if q is not None:
-                            n += f"_q{q}"
-                        n += f"_cPt{k}"
-                        if has_ut:
-                            n += f"_cUt{m}"
-                        names.append(n)
+                names = block_names(step, b, q, info["has_ut"])
                 ids = np.array([idx[n] for n in names])
                 theta = np.array([prev[n] for n in names]) + insitu_delta * nhat[ids]
                 cblock = insitu_delta**2 * cov[np.ix_(ids, ids)]
@@ -160,28 +152,59 @@ def build_blocks(fitresult, prev_file, pt_range):
     return n_eta, blocks
 
 
-def effmc_along_pt(effmc, step, i_eta, qkey, ut, pt_grid):
-    """MC efficiency e at (i_eta, pt_grid, [charge], [ut]) for one cell. Axes are
-    indexed positionally: idip (eta,pt,charge); trigger (eta,pt,charge,ut);
-    iso (eta,pt,ut)."""
-    h = effmc[step]
-    v = h.values()
-    axes = list(h.axes)
-    pt_ax = axes[1]
-    pt_i = np.clip([pt_ax.index(float(pt)) for pt in pt_grid], 0, pt_ax.size - 1)
-    if step == "idip":
-        return v[i_eta, pt_i, axes[2].index(float(qkey))]
-    if step == "trigger":
-        return v[i_eta, pt_i, axes[2].index(float(qkey)), axes[3].index(float(ut))]
-    return v[i_eta, pt_i, axes[2].index(float(ut))]  # iso
+def block_names(step, b, q, has_ut):
+    """Coefficient nuisance names of one (step, eta, charge) cell, in the
+    insitu_parameter_labels order."""
+    pref = STEP_INFO[step]["prefix"]
+    nk, nm = insitu_n_coeff_pt, (insitu_n_coeff_ut if has_ut else 1)
+    names = []
+    for k in range(nk):
+        for m in range(nm):
+            n = f"{pref}_eta{b}"
+            if q is not None:
+                n += f"_q{q}"
+            n += f"_cPt{k}"
+            if has_ut:
+                n += f"_cUt{m}"
+            names.append(n)
+    return names
 
 
-def sf_band(theta, cblock, pt_grid, ut, pt_range, ut_range, has_ut, e):
-    """data/MC SF(pt) = eps/e and sigma_SF(pt) at fixed uT (logit param, full cov).
+def build_blocks_from_sf(sf_file):
+    """Blocks straight from a theta_central pkl (the accumulated SF), with zero
+    covariance -> SF curves without an uncertainty band. Useful to plot a
+    produced SF without rerunning/locating the fit."""
+    with lz4.frame.open(sf_file, "rb") as fin:
+        payload = pickle.load(fin)
+    content = next(
+        v
+        for k, v in payload.items()
+        if k not in ("meta_data", "file_meta_data", "meta_info")
+    )
+    theta_d = content["theta_central"]
+    n_eta = 1 + max(
+        int(l.split("_eta")[1].split("_")[0])
+        for l in theta_d
+        if l.startswith("effInsituIso_eta")
+    )
+    blocks = {}
+    for step, info in STEP_INFO.items():
+        charges = ("minus", "plus") if info["charge"] else (None,)
+        blocks[step] = {}
+        for b in range(n_eta):
+            for q in charges:
+                names = block_names(step, b, q, info["has_ut"])
+                theta = np.array([theta_d[n] for n in names])
+                blocks[step][(b, q)] = (theta, np.zeros((len(names), len(names))))
+    return n_eta, blocks
 
-    eps = e*e^s / (e*e^s + 1-e) is the data efficiency; SF = eps/e = e^s/D.
-    The covariance Jacobian carries d ln SF/d theta_c = (1-eps) * B_c, so
-    sigma_lnSF = (1-eps) * sqrt(B^T Cov B). ``e`` is the effMC over pt_grid.
+
+def sf_band(theta, cblock, pt_grid, ut, pt_range, ut_range, has_ut):
+    """data/MC SF(pt) = 1 + P and sigma_SF(pt) at fixed uT (linear param, full cov).
+
+    The passing-leg SF is the Chebyshev polynomial directly, SF = 1 + P with
+    P = sum_c theta_c B_c(pt[,uT]); it is MC-independent. SF is linear in theta,
+    so d SF/d theta_c = B_c and sigma_SF = sqrt(B^T Cov B).
     """
     xpt = norm(pt_grid, *pt_range)
     Tp = cheb(xpt, insitu_n_coeff_pt)  # (nk, npt)
@@ -190,21 +213,16 @@ def sf_band(theta, cblock, pt_grid, ut, pt_range, ut_range, has_ut, e):
         B = (Tp[:, None, :] * Tu[None, :, None]).reshape(-1, pt_grid.size)  # (nc, npt)
     else:
         B = Tp
-    expS = np.exp(theta @ B)
-    e = np.clip(np.asarray(e, float), 1e-6, insitu_effMC_max)
-    D = e * expS + (1.0 - e)
-    eps = e * expS / D
-    sf = expS / D  # = eps / e
-    var = (1.0 - eps) ** 2 * np.einsum("ip,ij,jp->p", B, cblock, B)
-    return sf, sf * np.sqrt(np.maximum(var, 0.0))
+    sf = 1.0 + theta @ B
+    var = np.einsum("ip,ij,jp->p", B, cblock, B)
+    return sf, np.sqrt(np.maximum(var, 0.0))
 
 
-def make_plots(fitresult, args):
-    n_eta, blocks = build_blocks(fitresult, args.prevSFFile, args.ptRange)
-    effmc = make_muon_insitu_effMC_helper(args.effMCFile)
+def make_plots(n_eta, blocks, args):
     outdir = output_tools.make_plot_dir(*args.plotdir.rsplit("/", 1), eoscp=args.eoscp)
     eta_edges = np.linspace(-2.4, 2.4, n_eta + 1)
-    pt_grid = np.linspace(args.ptRange[0], args.ptRange[1], 120)
+    plot_range = args.ptPlotRange if args.ptPlotRange is not None else args.ptRange
+    pt_grid = np.linspace(plot_range[0], plot_range[1], 120)
     ut_slices = args.utSlices
     ut_cmap = plt.cm.viridis(np.linspace(0.15, 0.85, len(ut_slices)))
 
@@ -223,7 +241,6 @@ def make_plots(fitresult, args):
 
                 if has_ut:
                     for ut, col in zip(ut_slices, ut_cmap):
-                        e = effmc_along_pt(effmc, step, i_eta, qkey, ut, pt_grid)
                         sf, sig = sf_band(
                             theta,
                             cblock,
@@ -232,14 +249,12 @@ def make_plots(fitresult, args):
                             args.ptRange,
                             insitu_ut_range,
                             True,
-                            e,
                         )
                         ax.plot(pt_grid, sf, color=col, label=f"$u_T={ut:g}$ GeV")
                         ax.fill_between(
                             pt_grid, sf - sig, sf + sig, color=col, alpha=0.25, lw=0
                         )
                 else:
-                    e = effmc_along_pt(effmc, step, i_eta, qkey, 0.0, pt_grid)
                     sf, sig = sf_band(
                         theta,
                         cblock,
@@ -248,18 +263,18 @@ def make_plots(fitresult, args):
                         args.ptRange,
                         insitu_ut_range,
                         False,
-                        e,
                     )
                     ax.plot(pt_grid, sf, color="#5790FC", label="in-situ SF")
-                    ax.fill_between(
-                        pt_grid,
-                        sf - sig,
-                        sf + sig,
-                        color="#5790FC",
-                        alpha=0.3,
-                        lw=0,
-                        label=r"$\pm\,\sigma_{SF}$ (full cov)",
-                    )
+                    if cblock.any():  # no band when plotting from --sfFile (no cov)
+                        ax.fill_between(
+                            pt_grid,
+                            sf - sig,
+                            sf + sig,
+                            color="#5790FC",
+                            alpha=0.3,
+                            lw=0,
+                            label=r"$\pm\,\sigma_{SF}$ (full cov)",
+                        )
 
                 # external T&P SF overlay (uT-integrated 2D), reference points
                 if args.tagAndProbeDir:
@@ -289,7 +304,7 @@ def make_plots(fitresult, args):
                     fontsize=18,
                 )
                 ax.axhline(1.0, ls="--", color="gray", lw=0.8, zorder=0)
-                ax.set_xlim(*args.ptRange)
+                ax.set_xlim(*plot_range)
                 ax.set_ylim(*args.ylim)
                 ax.set_xlabel(r"$p_T^\mu$ [GeV]")
                 ax.set_ylabel(f"data/MC SF ({info['ylabel']})")
@@ -309,15 +324,17 @@ def main():
     p.add_argument(
         "-i",
         "--inputFile",
-        required=True,
+        default=None,
         help="rabbit fitresults_shapes.hdf5 (must contain the parameter "
-        "covariance, i.e. fit run with the Hessian)",
+        "covariance, i.e. fit run with the Hessian). Draws the SF with its "
+        "full-covariance band. Mutually exclusive with --sfFile.",
     )
     p.add_argument(
-        "--effMCFile",
-        required=True,
-        help="in-situ effMC pkl (insitu_effMC_<proc>.pkl.lz4); needed to map the "
-        "logit coefficients to SF = eps/e",
+        "--sfFile",
+        default=None,
+        help="accumulated theta_central pkl (insitu_effSF*.pkl.lz4) to plot the "
+        "SF curves directly, without a fit result (no covariance band). Use to "
+        "inspect a produced SF, e.g. for high-uT singularities.",
     )
     p.add_argument(
         "--prevSFFile",
@@ -337,8 +354,17 @@ def main():
         type=float,
         nargs=2,
         default=list(insitu_pt_range),
-        help="Chebyshev pt window used in production "
-        "(default: the central insitu_pt_range)",
+        help="Chebyshev pt WINDOW used in production, i.e. the xtilde transform "
+        "(default: the central insitu_pt_range). Must match production; do NOT "
+        "set this to the fit range or the SF is mis-normalised.",
+    )
+    p.add_argument(
+        "--ptPlotRange",
+        type=float,
+        nargs=2,
+        default=None,
+        help="Displayed pt x-axis range (default: --ptRange). Use to zoom (e.g. "
+        "to the fit range 26 65) without changing the Chebyshev window.",
     )
     p.add_argument(
         "--utSlices",
@@ -357,13 +383,20 @@ def main():
     p.add_argument("--debug", action="store_true")
     args = p.parse_args()
     logging.setup_logger("plot_insitu_effSF", 4 if args.debug else 3)
-    fitresult = get_fitresult(args.inputFile, result=args.result)
-    if "cov" not in fitresult:
-        raise ValueError(
-            f"{args.inputFile} has no parameter covariance; rerun the fit with the "
-            "Hessian (use the *_shapes.hdf5 output)."
-        )
-    make_plots(fitresult, args)
+    if (args.inputFile is None) == (args.sfFile is None):
+        raise ValueError("provide exactly one of -i/--inputFile or --sfFile")
+    if args.sfFile is not None:
+        n_eta, blocks = build_blocks_from_sf(args.sfFile)
+        logger.info(f"Plotting SF from {args.sfFile} (no covariance band)")
+    else:
+        fitresult = get_fitresult(args.inputFile, result=args.result)
+        if "cov" not in fitresult:
+            raise ValueError(
+                f"{args.inputFile} has no parameter covariance; rerun the fit with "
+                "the Hessian (use the *_shapes.hdf5 output)."
+            )
+        n_eta, blocks = build_blocks(fitresult, args.prevSFFile, args.ptRange)
+    make_plots(n_eta, blocks, args)
 
 
 if __name__ == "__main__":
