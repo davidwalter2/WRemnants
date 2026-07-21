@@ -293,7 +293,7 @@ def get_default_ptbins(analysis_label, unfolding=False, gen=False):
     elif analysis_label in [
         "z_dilepton",
     ]:
-        vals = [44, 26.0, 70.0]
+        vals = [49, 26.0, 65.0]
     else:
         vals = [34, 26.0, 60.0]
     if unfolding and gen:

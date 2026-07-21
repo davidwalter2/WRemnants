@@ -82,6 +82,18 @@ parser.add_argument(
     "== SF=1, current behaviour).",
 )
 parser.add_argument(
+    "--insituBasisFile",
+    type=str,
+    default=None,
+    help="Basis-orthogonalisation file (.pkl.lz4 from "
+    "scripts/corrections/make_insitu_basis.py). Recombines the Chebyshev "
+    "coefficients into a basis orthonormal under the probe density, which "
+    "leaves the fitted scale factors unchanged but removes the strong "
+    "coefficient correlations that slow the fit down. Must be the SAME file "
+    "for every analysis sharing the coefficient nuisances. Default None = raw "
+    "Chebyshev.",
+)
+parser.add_argument(
     "--makeInsituEffMC",
     action="store_true",
     help="Emit the effMCprobe_* probe spectra (both tag-and-probe legs per "
@@ -186,6 +198,7 @@ useDileptonTriggerSelection = args.useDileptonTriggerSelection or insituMode
 if not insituMode:
     for opt, val in (
         ("--insituSFFile", args.insituSFFile),
+        ("--insituBasisFile", args.insituBasisFile),
         ("--utQuantileFile", args.utQuantileFile),
         ("--makeUTQuantileHists", args.makeUTQuantileHists),
     ):
@@ -501,8 +514,8 @@ else:
 axes_insitu_effMC, cols_insitu_effMC = muon_efficiencies_insitu.make_insitu_effMC_axes(
     args.eta[0], args.eta[1], args.eta[2]
 )
-# effMC probe pt window = the (fixed) effMC axis range (..., 65, 90), wider
-# than the analysis pt cut to give the effMC smoothing high-pt leverage
+# effMC probe pt window = the (fixed) effMC axis range, which spans the shared
+# Chebyshev pt window insitu_pt_range
 effMC_pt_lo = axes_insitu_effMC[1].edges[0]
 effMC_pt_hi = axes_insitu_effMC[1].edges[-1]
 
@@ -657,6 +670,7 @@ logger.info(f"SF file: {args.sfFile}")
     args.insituEffMCFile,
     args.insituSFFile,
     args.makeInsituEffMC,
+    basis_file=args.insituBasisFile,
 )
 
 muon_efficiency_helper_syst_altBkg = {}

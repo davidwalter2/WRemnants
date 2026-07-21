@@ -84,6 +84,18 @@ parser.add_argument(
     "== SF=1, current behaviour).",
 )
 parser.add_argument(
+    "--insituBasisFile",
+    type=str,
+    default=None,
+    help="Basis-orthogonalisation file (.pkl.lz4 from "
+    "scripts/corrections/make_insitu_basis.py). Recombines the Chebyshev "
+    "coefficients into a basis orthonormal under the probe density, which "
+    "leaves the fitted scale factors unchanged but removes the strong "
+    "coefficient correlations that slow the fit down. Must be the SAME file "
+    "for every analysis sharing the coefficient nuisances. Default None = raw "
+    "Chebyshev.",
+)
+parser.add_argument(
     "--onlyTheorySyst",
     action="store_true",
     help="Keep only theory systematic variations, mainly for tests",
@@ -411,17 +423,20 @@ axis_uTAngleCosine = hist.axis.Regular(
     20, -1, 1, name="uTAngleCosine", overflow=False, underflow=False
 )
 
-# In-situ effMC probe spectra (--makeInsituEffMC): central (eta, pt, charge,
-# genUT) binning shared with the dilepton histmaker so the single-leg in-situ
-# helper reads effMC with the shared convention (make_insitu_effMC.py recombines
-# the 4 categories, the helper looks up effMC via boost-hist axis.index()).
-axes_insitu_effMC, cols_insitu_effMC = muon_efficiencies_insitu.make_insitu_effMC_axes(
-    args.eta[0], args.eta[1], args.eta[2]
-)
-# effMC probe pt window = the (fixed) effMC axis range (..., 65, 90), wider
-# than the analysis pt cut to give the effMC smoothing high-pt leverage
-effMC_pt_lo = axes_insitu_effMC[1].edges[0]
-effMC_pt_hi = axes_insitu_effMC[1].edges[-1]
+if args.makeInsituEffMC:
+    # In-situ effMC probe spectra (--makeInsituEffMC): central (eta, pt, charge,
+    # genUT) binning shared with the dilepton histmaker so the single-leg in-situ
+    # helper reads effMC with the shared convention (make_insitu_effMC.py recombines
+    # the 4 categories, the helper looks up effMC via boost-hist axis.index()).
+    axes_insitu_effMC, cols_insitu_effMC = (
+        muon_efficiencies_insitu.make_insitu_effMC_axes(
+            args.eta[0], args.eta[1], args.eta[2]
+        )
+    )
+    # effMC probe pt window = the (fixed) effMC axis range, which spans the
+    # shared Chebyshev pt window insitu_pt_range
+    effMC_pt_lo = axes_insitu_effMC[1].edges[0]
+    effMC_pt_hi = axes_insitu_effMC[1].edges[-1]
 
 # sum those groups up in post processing
 groups_to_aggregate = args.aggregateGroups
@@ -636,7 +651,11 @@ logger.info(f"SF file: {args.sfFile}")
     muon_insitu_central_helper,
     insitu_parameter_labels,
 ) = muon_efficiencies_insitu.setup_muon_insitu_helpers(
-    args.insituEffMCFile, args.insituSFFile, args.makeInsituEffMC, single_leg=True
+    args.insituEffMCFile,
+    args.insituSFFile,
+    args.makeInsituEffMC,
+    single_leg=True,
+    basis_file=args.insituBasisFile,
 )
 
 muon_efficiency_helper_syst_altBkg = {}
