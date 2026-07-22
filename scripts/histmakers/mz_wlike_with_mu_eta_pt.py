@@ -16,6 +16,7 @@ from wremnants.production import (
     generator_level_definitions,
     muon_calibration,
     muon_efficiencies_binned,
+    muon_efficiencies_cvh,
     muon_efficiencies_smooth,
     muon_prefiring,
     muon_selections,
@@ -885,6 +886,30 @@ def build_graph(df, dataset):
                     columnsForSF,
                 )
                 weight_expr += "*weight_fullMuonSF_withTrackingReco"
+
+            # CVH efficiency holes (badly aligned modules, incl. TIB-L2 detId
+            # 369141860): a data-only alignment effect -> downweight MC in the
+            # affected (eta,phi') cells so MC matches the (uncorrected) data.
+            # Measured map, see muon_efficiencies_cvh.hpp. charge/pt undo the
+            # track bending.
+            df, _ = muon_efficiencies_cvh.define_cvh_weight(
+                df,
+                [
+                    (
+                        "nonTrigMuons_eta0",
+                        "nonTrigMuons_phi0",
+                        "nonTrigMuons_charge0",
+                        "nonTrigMuons_pt0",
+                    ),
+                    (
+                        "trigMuons_eta0",
+                        "trigMuons_phi0",
+                        "trigMuons_charge0",
+                        "trigMuons_pt0",
+                    ),
+                ],
+            )
+            weight_expr += "*weight_cvhSF"
 
         # prepare inputs for pixel multiplicity helpers
         cvhName = "cvhideal"
