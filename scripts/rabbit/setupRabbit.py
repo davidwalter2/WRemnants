@@ -8,7 +8,7 @@ import hist
 import numpy as np
 
 import rabbit.io_tools
-from rabbit import tensorwriter
+from rabbit import auxiliary, tensorwriter
 from wremnants.postprocessing import (
     rabbit_helpers,
     rabbit_theory_helper,
@@ -103,6 +103,21 @@ def _normalize_negative_imaginary_bounds(argv):
             i += 1
 
     return normalized_argv
+
+
+def store_smoothing_params(args, fitvar):
+    """Whether to store initial parameters for the simultaneous ABCD param model.
+
+    Only meaningful when the ABCD regions are part of the fit (mt and relIso are fit
+    axes) and the fakes are filled with a flat template ('none' fake estimation), i.e.
+    when the ABCD relation is solved by the rabbit param model rather than here.
+    """
+    return (
+        not args.noSmoothingParams
+        and args.fakeEstimation in ["none", None]
+        and "mt" in fitvar
+        and "relIso" in fitvar
+    )
 
 
 def apply_preselection(h, specs: tuple = ()):
@@ -660,6 +675,28 @@ def make_parser(parser=None, argv=None):
         """,
     )
     parser.add_argument(
+        "--noSmoothingParams",
+        action="store_true",
+        help="""
+        Don't store the initial parameters for the SmoothExtendedABCDIsoMT param model of rabbit.
+        By default they are computed and stored as auxiliary data in the output file whenever the
+        fakes are estimated in the fit itself (--fakeEstimation none with mt and relIso fit axes),
+        so that the fit can start from them without running regen_smoothing_params.py separately.
+        """,
+    )
+    parser.add_argument(
+        "--flowToExplicitBins",
+        type=str,
+        nargs="*",
+        default=["mt", "relIso", "iso"],
+        help="""
+        Fit axes for which under-/overflow bins are converted into explicit bins with an infinite outer edge.
+        Needed for histograms from older histmakers, where the open ended ABCD regions were stored in the overflow bin,
+        instead of an explicit last bin. Flow bins can not be used in the fit, so without this the content would be lost.
+        Axes that are not fit axes, or that have no flow bins, are ignored. Pass no argument to disable.
+        """,
+    )
+    parser.add_argument(
         "--allowNegativeExpectation",
         action="store_true",
         help="Allow processes to have negative contributions",
@@ -1151,7 +1188,19 @@ def make_parser(parser=None, argv=None):
         action="store_true",
         help="Don't use theory correction histograms produced via smoothing through helicities. "
         "Affects the PDF, alpha_S, quark-mass and MiNNLO muR/muF uncertainties: with this flag they "
-        "are taken from the raw MiNNLO event weights instead of the helicity-decomposed (ByHelicity) hists.",
+        "are taken from the raw MiNNLO event weights instead of the helicity-decomposed (ByHelicity) hists. "
+        "Shorthand for '--theoryCorrsViaHelicities' with no argument.",
+    )
+    parser.add_argument(
+        "--theoryCorrsViaHelicities",
+        type=str,
+        nargs="*",
+        choices=rabbit_theory_helper.TheoryHelper.from_hels_sources,
+        default=rabbit_theory_helper.TheoryHelper.from_hels_sources,
+        help="Uncertainties to take from the theory correction histograms produced via smoothing "
+        "through helicities (ByHelicity hists), the others are taken from the raw MiNNLO event weights. "
+        "By default all of them are, but older histmaker outputs only have some of the ByHelicity hists, "
+        "e.g. only qcdScaleByHelicity, in which case use '--theoryCorrsViaHelicities scale'.",
     )
     parser.add_argument(
         "--breitwignerWMassWeights",
@@ -1230,6 +1279,17 @@ def setup(
 
     datagroups.fit_axes = fitvar
     datagroups.channel = channel
+
+    # older histmakers stored the open ended ABCD regions in the overflow bins, which
+    # can not be used in the fit, turn them into explicit bins with an infinite outer edge
+    flow_to_explicit_bins_axes = [
+        x for x in (args.flowToExplicitBins or []) if x in fitvar
+    ]
+    if flow_to_explicit_bins_axes:
+        logger.debug(
+            f"Flow bins of fit axes {flow_to_explicit_bins_axes} will be turned into explicit bins (if there are any)"
+        )
+    datagroups.flowToExplicitBinsAxes = flow_to_explicit_bins_axes
     if args.noSymmetrize is None:
         datagroups.force_asymmetric = False
         datagroups.force_asymmetric_patterns = None
@@ -1501,6 +1561,40 @@ def setup(
                 [str(x[0].split(":")[0]) for x in args.presel] if args.presel else []
             ),
         )
+        if store_smoothing_params(args, fitvar):
+            # The fakes are filled with a flat template ('none' histselector) and the
+            # ABCD relation is solved in the fit itself. Derive the polynomial
+            # coefficients of the extended ABCD regions here and ship them along with
+            # the templates, so the rabbit param model can start the fit from them.
+            # This needs the corresponding fake selector, the one for the fit is set
+            # again right after. Only for the fake group, the other groups must keep
+            # their full ABCD axes (the 'none' mode doesn't set any selector for them).
+            datagroups.set_histselectors(
+                [datagroups.fakeName],
+                inputBaseName,
+                mode="extended1D",
+                smoothing_mode="full",
+                smoothingOrderSpectrum=args.fakeSmoothingOrder,
+                smoothingPolynomialSpectrum=args.fakeSmoothingPolynomial,
+                mcCorr=None,
+                integrate_x=True,
+                forceGlobalScaleFakes=False,
+                abcdExplicitAxisEdges=abcdExplicitAxisEdges,
+                fakeTransferAxis="",
+                fakeTransferCorrFileName=None,
+                histAxesRemovedBeforeFakes=[],
+            )
+            smoothing_params = rabbit_helpers.compute_smoothing_params(
+                datagroups.groups[datagroups.fakeName].histselector,
+                datagroups,
+                inputBaseName,
+            )
+            aux_name = auxiliary.initial_params_name(
+                "SmoothExtendedABCDIsoMT", datagroups.fakeName, channel
+            )
+            logger.info(f"Store initial parameters as auxiliary data '{aux_name}'")
+            writer.add_auxiliary(aux_name, smoothing_params)
+
         datagroups.set_histselectors(
             datagroups.getNames(), inputBaseName, **histselector_kwargs
         )
@@ -1642,6 +1736,7 @@ def setup(
                 filterGroups=["QCD"],
             )
             pseudodataGroups.fakerate_axes = args.fakerateAxes
+            pseudodataGroups.flowToExplicitBinsAxes = flow_to_explicit_bins_axes
             pseudodataGroups.copyGroup("QCD", "QCDTruth")
             if pseudodata == "truthMC":
                 pseudodataGroups.deleteGroup("QCD")
@@ -1660,6 +1755,7 @@ def setup(
                 filterGroups=filterGroup,
             )
             pseudodataGroups.fakerate_axes = args.fakerateAxes
+            pseudodataGroups.flowToExplicitBinsAxes = flow_to_explicit_bins_axes
 
         datagroups.addPseudodataHistogramFakes(pseudodata, pseudodataGroups)
 
@@ -1683,6 +1779,7 @@ def setup(
                     excludeGroups=excludeGroup,
                     filterGroups=filterGroup,
                 )
+                pseudodataGroups.flowToExplicitBinsAxes = flow_to_explicit_bins_axes
 
                 if wmass and not datagroups.xnorm:
                     pseudodataGroups.fakerate_axes = args.fakerateAxes
@@ -1944,7 +2041,9 @@ def setup(
             samples=theorySystSamples,
             minnlo_unc=args.minnloScaleUnc,
             minnlo_scale=args.scaleMinnloScale,
-            from_hels=not args.noTheoryCorrsViaHelicities,
+            from_hels=(
+                [] if args.noTheoryCorrsViaHelicities else args.theoryCorrsViaHelicities
+            ),
             theory_symmetrize=args.symmetrizeTheoryUnc,
             pdf_symmetrize=args.symmetrizePdfUnc,
             helicity_fit_unc=args.helicityFitTheoryUnc,
@@ -3415,6 +3514,14 @@ if __name__ == "__main__":
     if isUnfolding and "xsec" in args.noi:
         raise ValueError(
             "Options unfolding and fitting the xsec are incompatible. Please choose one or the other"
+        )
+
+    if args.noTheoryCorrsViaHelicities and set(args.theoryCorrsViaHelicities) != set(
+        rabbit_theory_helper.TheoryHelper.from_hels_sources
+    ):
+        raise ValueError(
+            "Options --noTheoryCorrsViaHelicities and --theoryCorrsViaHelicities are incompatible, "
+            "the former is a shorthand for the latter with no argument"
         )
 
     if isTheoryAgnostic:

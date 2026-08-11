@@ -249,6 +249,14 @@ if args.cvhEfficiencyHists and args.requirePixelHits:
     # Muon_cvhNValidPixelHits is 0 when the refit failed, same bias as above
     raise ValueError("'--cvhEfficiencyHists' is incompatible with '--requirePixelHits'")
 
+if args.cvhEfficiencyHists and args.cvhBadModules == "veto":
+    # the veto removes exactly the regions this histogram is meant to measure
+    logger.warning(
+        "'--cvhEfficiencyHists' is measuring the bad modules, disabling their veto "
+        "(pass '--cvhBadModules none' explicitly to silence this)"
+    )
+    args.cvhBadModules = "none"
+
 if args.cvhEfficiencyHists and (args.pt[1] > 25.0 or args.pt[2] < 65.0):
     logger.warning(
         f"The muon pt selection ({args.pt[1]}, {args.pt[2]}) does not cover the full pt range "
@@ -960,6 +968,12 @@ def build_graph(df, dataset):
         df_unbiased = df
 
     df = df.Filter(muon_selections.hlt_string(era))
+    if args.cvhBadModules == "veto":
+        # CVH refit efficiency holes (badly aligned modules, incl. TIB-L2 detId
+        # 369141860): remove the affected (eta,phi') rectangles from data and MC
+        # alike, so the data-only refit inefficiency needs no correction.
+        # Disabled by the checks above when measuring that inefficiency.
+        df = muon_efficiencies_cvh.apply_bad_module_veto(df, etaCut=args.vetoRecoEta)
 
     df = muon_selections.select_veto_muons(
         df,
@@ -1261,30 +1275,29 @@ def build_graph(df, dataset):
             )
             weight_expr += "*weight_fullMuonSF_withTrackingReco"
 
-            # CVH efficiency holes (badly aligned modules, incl. TIB-L2 detId
-            # 369141860): a data-only alignment effect -> downweight MC in the
-            # affected (eta,phi') cells. Measured map, see
-            # muon_efficiencies_cvh.hpp. charge/pt are passed to undo the track
-            # bending; phi read inline from the mask as this histmaker does not
-            # define *_phi0 columns.
-            df, _ = muon_efficiencies_cvh.define_cvh_weight(
-                df,
-                [
-                    (
-                        "firstMuons_eta0",
-                        "Muon_correctedPhi[firstMuons][0]",
-                        "firstMuons_charge0",
-                        "firstMuons_pt0",
-                    ),
-                    (
-                        "secondMuons_eta0",
-                        "Muon_correctedPhi[secondMuons][0]",
-                        "secondMuons_charge0",
-                        "secondMuons_pt0",
-                    ),
-                ],
-            )
-            weight_expr += "*weight_cvhSF"
+            if args.cvhBadModules == "sf":
+                # alternative to the geometric veto applied above: downweight MC
+                # in the affected (eta,phi') cells by the measured data/MC
+                # efficiency ratio. See muon_efficiencies_cvh.hpp; charge/pt undo
+                # the track bending.
+                df, _ = muon_efficiencies_cvh.define_cvh_weight(
+                    df,
+                    [
+                        (
+                            "trigMuons_eta0",
+                            "trigMuons_phi0",
+                            "trigMuons_charge0",
+                            "trigMuons_pt0",
+                        ),
+                        (
+                            "nonTrigMuons_eta0",
+                            "nonTrigMuons_phi0",
+                            "nonTrigMuons_charge0",
+                            "nonTrigMuons_pt0",
+                        ),
+                    ],
+                )
+                weight_expr += "*weight_cvhSF"
 
         # prepare inputs for pixel multiplicity helpers.
         # NOTE: the pixel-multiplicity correction has a (nonTriggering, triggering)
@@ -1480,7 +1493,7 @@ def build_graph(df, dataset):
                 f"ROOT::VecOps::RVec<{t}>{{firstMuons_{v}, secondMuons_{v}}}",
             )
 
-        if dataset.is_data or args.noScaleFactors:
+        if dataset.is_data or args.noScaleFactors or args.cvhBadModules != "sf":
             df = df.Alias("cvhEff_weight", "nominal_weight")
         else:
             # undo the hotspot scale factor, this histogram is meant to measure it
