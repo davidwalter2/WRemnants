@@ -2077,6 +2077,7 @@ class Datagroups(object):
         idxs=[None],
         pseudoDataProcsRegexp=".*",
         forceNonzero=False,
+        applySelection=True,
     ):
 
         pseudodataGroups.nominalName = self.nominalName
@@ -2131,6 +2132,7 @@ class Datagroups(object):
                 label=p,
                 procsToRead=processes,
                 forceNonzero=forceNonzero,
+                applySelection=applySelection,
             )
             hists = [
                 pseudodataGroups.groups[proc].hists[p]
