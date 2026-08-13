@@ -1048,6 +1048,27 @@ def make_parser(parser=None, argv=None):
         help="Regular expression for processes taken from pseudodata file (all other processes are automatically got from the nominal file). Data is excluded automatically as usual",
     )
     parser.add_argument(
+        "--fakeNonclosureOrder",
+        type=int,
+        default=2,
+        help="""
+        Highest Chebyshev coefficient varied as a fake nonclosure systematic when the
+        ABCD relation is solved in the fit (--fakeEstimation none). One nuisance per
+        coefficient T_0..T_N is added: T_0 is the 5%% normalisation, T_1..T_N are shape
+        variations of size 0.1. The default of 2 is the historical choice.
+        """,
+    )
+    parser.add_argument(
+        "--pseudoDataNoSelection",
+        action="store_true",
+        help="""
+        Don't apply the histselector when building the pseudodata from --pseudoData.
+        Needed for ABCD closure tests, where the pseudodata must keep all ABCD regions
+        instead of being reduced to the signal region (or to the flat template that the
+        'none' fake estimation produces).
+        """,
+    )
+    parser.add_argument(
         "--pseudoDataFakes",
         type=str,
         nargs="+",
@@ -1523,6 +1544,12 @@ def setup(
     if args.qcdProcessName:
         datagroups.fakeName = args.qcdProcessName
 
+    # Must be set before the histselectors run: the initial parameters for the
+    # simultaneous ABCD param model are derived from histograms loaded there, and
+    # would otherwise be off by the luminosity factor w.r.t. the templates and data.
+    datagroups.lumiScale = inputLumiScale
+    datagroups.lumiScaleVarianceLinearly = args.lumiScaleVarianceLinearly
+
     if wmass and not datagroups.xnorm:
         abcdExplicitAxisEdges = {}
         if len(args.ABCDedgesByAxis):
@@ -1610,9 +1637,6 @@ def setup(
         args.absorbNuisancesInCovariance,
         args.keepExplicitNuisances,
     )
-
-    datagroups.lumiScale = inputLumiScale
-    datagroups.lumiScaleVarianceLinearly = args.lumiScaleVarianceLinearly
 
     if not isTheoryAgnostic:
         logger.info(f"datagroups.allMCProcesses(): {datagroups.allMCProcesses()}")
@@ -1788,6 +1812,7 @@ def setup(
                 args.pseudoDataAxes,
                 args.pseudoDataIdxs,
                 args.pseudoDataProcsRegexp,
+                applySelection=not args.pseudoDataNoSelection,
             )
 
     if datagroups.xnorm and isUnfolding and unfolding_with_flow:
@@ -2577,7 +2602,13 @@ def setup(
 
         # idx=0: signal-region norm uncertainty (T_0 = 1), magnitude = log(1.05)
         # to match the historical 5% log-normal on the fake process.
-        for idx, mag in [(0, np.log(1.05)), (1, 0.1), (2, 0.1)]:
+        # Higher idx are shape variations of the Chebyshev coefficients; the
+        # default (up to T_2) is the historical choice.
+        nonclosure_order = args.fakeNonclosureOrder
+        nonclosure_params = [(0, np.log(1.05))] + [
+            (k, 0.1) for k in range(1, nonclosure_order + 1)
+        ]
+        for idx, mag in nonclosure_params:
             subgroup = f"{datagroups.fakeName}Param{idx}"
             datagroups.addSystematic(
                 inputBaseName,
@@ -2599,6 +2630,7 @@ def setup(
                 actionArgs=dict(
                     param_idx=idx,
                     variation_size=mag,
+                    order=nonclosure_order,
                     fakeselector=onesselector,
                 ),
                 systAxes=["var"],
