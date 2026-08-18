@@ -1284,16 +1284,16 @@ def build_graph(df, dataset):
                     df,
                     [
                         (
-                            "trigMuons_eta0",
-                            "trigMuons_phi0",
-                            "trigMuons_charge0",
-                            "trigMuons_pt0",
+                            "firstMuons_eta0",
+                            "firstMuons_phi0",
+                            "firstMuons_charge0",
+                            "firstMuons_pt0",
                         ),
                         (
-                            "nonTrigMuons_eta0",
-                            "nonTrigMuons_phi0",
-                            "nonTrigMuons_charge0",
-                            "nonTrigMuons_pt0",
+                            "secondMuons_eta0",
+                            "secondMuons_phi0",
+                            "secondMuons_charge0",
+                            "secondMuons_pt0",
                         ),
                     ],
                 )
