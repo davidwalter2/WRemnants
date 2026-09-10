@@ -102,6 +102,18 @@ parser.add_argument(
     "the in-situ MC efficiencies. Only needed for that one-time pre-step.",
 )
 parser.add_argument(
+    "--failMllEdges",
+    type=float,
+    nargs="+",
+    default=None,
+    help="Add a dilepton-mass axis with these edges to the in-situ fail "
+    "categories, e.g. '60 80 100 120'. DY peaks at mZ while the nonprompt "
+    "background is roughly flat, so mass sidebands separate the two: in "
+    "failHLT the non-Z fraction runs from 0.4%% at the peak to 27%% in "
+    "60-70 GeV. Off by default. Edges must span the dilepton mass window, "
+    "since the axis has no under/overflow and anything outside is dropped.",
+)
+parser.add_argument(
     "--makeUTQuantileHists",
     action="store_true",
     help="Emit fine-binned recoUT input histograms in (eta, pt, [charge]) for "
@@ -558,6 +570,38 @@ else:
         "probeMuons_pt0",
         "probeMuons_recoUT0",
     ]
+
+if args.failMllEdges is not None:
+    # Mass axis on the fail categories, to separate DY (peaked at mZ) from the
+    # nonprompt background (roughly flat) and give the fit a handle on the
+    # latter. Appended last so the existing axis order is untouched; cols are
+    # appended in step, since HistoBoost fills positionally.
+    if not insituMode:
+        raise ValueError(
+            "--failMllEdges applies to the in-situ fail categories, which "
+            "exist only in in-situ mode (--insituEffMCFile or --makeInsituEffMC)"
+        )
+    _mll_edges = list(args.failMllEdges)
+    if len(_mll_edges) < 2 or any(b <= a for a, b in zip(_mll_edges, _mll_edges[1:])):
+        raise ValueError(f"--failMllEdges must be increasing, got {_mll_edges}")
+    if _mll_edges[0] != mass_min or _mll_edges[-1] != mass_max:
+        # the axis has no flow bins, so anything outside is silently lost
+        logger.warning(
+            f"--failMllEdges {_mll_edges} does not span the dilepton mass "
+            f"window ({mass_min}, {mass_max}); events outside the edges are "
+            "dropped from the fail-category templates"
+        )
+    axis_mll_fail = hist.axis.Variable(
+        _mll_edges, name="mll", underflow=False, overflow=False
+    )
+    logger.info(f"Adding an mll axis with edges {_mll_edges} to the fail categories")
+    for _axes, _cols in (
+        (axes_probe_ID, cols_probe_ID),
+        (axes_probe_failHLT, cols_probe_failHLT),
+        (axes_probe_failIso, cols_probe_failIso),
+    ):
+        _axes.append(axis_mll_fail)
+        _cols.append("mll")
 
 # Probe binning used to measure our own MC efficiency (effMC) for the in-situ
 # muon efficiency method, defined centrally (shared with the single-muon
