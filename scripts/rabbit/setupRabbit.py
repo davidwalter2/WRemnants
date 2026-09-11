@@ -57,9 +57,10 @@ def _build_fitvar_axlim(axlim_specs, fitvar):
     seen_axes = set()
     for axis, low, high in parsed_specs:
         if axis not in fitvar:
-            raise ValueError(
-                f"--axlim only accepts fit variables. Axis '{axis}' is not one of {fitvar}"
-            )
+            # channels of one combination do not share their fit variables, so
+            # an axis meant for one of them is simply absent from the others.
+            # Typos are caught up front against the union of all --fitvar.
+            continue
         if axis in seen_axes:
             raise ValueError(f"Duplicate axis '{axis}' passed to --axlim")
         seen_axes.add(axis)
@@ -3764,6 +3765,15 @@ if __name__ == "__main__":
         )
 
         writer.add_data_covariance(fitresult_cov)
+
+    if args.axlim:
+        all_fitvars = {v for fv in args.fitvar for v in fv.split("-")}
+        for axis, _, _ in _parse_axis_range_specs(args.axlim):
+            if axis not in all_fitvars:
+                raise ValueError(
+                    f"--axlim only accepts fit variables. Axis '{axis}' is not "
+                    f"one of {sorted(all_fitvars)}"
+                )
 
     dgs = {}  # keep datagroups for across channel definitions
     outnames = []
