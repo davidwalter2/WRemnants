@@ -1020,6 +1020,22 @@ def make_parser(parser=None, argv=None):
         help="Add normalization uncertainty fully constrained across processes",
     )
     parser.add_argument(
+        "--logNormalBkgPerChannel",
+        type=float,
+        nargs="*",
+        default=None,
+        help="Per-channel normalisation uncertainty on the backgrounds of the "
+        "dimuon channels: one value applied to all of (Wmunu+Wtaunu), Top and "
+        "Diboson, three values in that order applied to every channel, or one "
+        "such triple per channel in channel order. These are UNCORRELATED between "
+        "channels and sit on top of the shared cross-section uncertainties "
+        "CMS_Top (6%%) and CMS_VV (16%%), which stay correlated with the "
+        "single-muon channel. They cover channel-specific experimental effects, "
+        "above all that a fake muon's efficiency is not the prompt-muon "
+        "efficiency, so the background-to-signal normalisation differs between "
+        "the pass and fail categories. Off by default.",
+    )
+    parser.add_argument(
         "--logNormalWmunu",
         default=0,
         type=float,
@@ -1676,9 +1692,21 @@ def setup(
     signalMatch = WMatch if wmass else ZMatch
     nonSignalMatch = ZMatch if wmass else WMatch
 
+    # Where W is not the signal it is a plain background, and the histmakers
+    # fill no theory-correction histograms for it -- the dilepton output has
+    # none of the *_CorrByHelicity variations for Wmunu, only for Zmumu. It
+    # must therefore stay out of the V-sample process groups that the theory
+    # systematics target (add_pdf_alphas_variation hardcodes
+    # processes=["single_v_samples"]). These groups match on datagroup NAME, so
+    # while W was merged into "Other" it never matched; now that it is a
+    # separate process it does, and would be handed variations it does not have.
+    bkgWMatch = [] if wmass else ["Wmunu", "Wtaunu"]
+
     wlike_vetoValidation = wlike and datagroups.args_from_metadata("validateVetoSF")
     datagroups.addProcessGroup(
-        "single_v_samples", startsWith=[*WMatch, *ZMatch], excludeMatch=dibosonMatch
+        "single_v_samples",
+        startsWith=[*WMatch, *ZMatch],
+        excludeMatch=[*dibosonMatch, *bkgWMatch],
     )
     # TODO consistently treat low mass drell yan as signal across full analysis
     datagroups.addProcessGroup(
@@ -1703,7 +1731,7 @@ def setup(
     datagroups.addProcessGroup(
         "single_vmu_samples",
         startsWith=[*WMatch, *ZMatch],
-        excludeMatch=[*dibosonMatch, "tau"],
+        excludeMatch=[*dibosonMatch, "tau", *bkgWMatch],
     )
     datagroups.addProcessGroup(
         "signal_samples", startsWith=signalMatch, excludeMatch=[*dibosonMatch, "tau"]
@@ -1716,7 +1744,7 @@ def setup(
     datagroups.addProcessGroup(
         "nonsignal_samples_inctau",
         startsWith=nonSignalMatch,
-        excludeMatch=dibosonMatch,
+        excludeMatch=[*dibosonMatch, *bkgWMatch],
     )
     datagroups.addProcessGroup(
         "MCnoQCD",
@@ -1736,7 +1764,7 @@ def setup(
     datagroups.addProcessGroup(
         "nonsignal_samples_noOutAcc",
         startsWith=nonSignalMatch,
-        excludeMatch=[*dibosonMatch, "tau", "OOA"],
+        excludeMatch=[*dibosonMatch, "tau", "OOA", *bkgWMatch],
     )
     datagroups.addProcessGroup(
         "signal_samples_inctau_noOutAcc",
@@ -1746,7 +1774,7 @@ def setup(
     datagroups.addProcessGroup(
         "nonsignal_samples_inctau_noOutAcc",
         startsWith=nonSignalMatch,
-        excludeMatch=[*dibosonMatch, "OOA"],
+        excludeMatch=[*dibosonMatch, "OOA", *bkgWMatch],
     )
 
     if not (isTheoryAgnostic or isUnfolding):
@@ -2243,41 +2271,6 @@ def setup(
             norm=2.0,
         )
     if wmass:
-        if args.logNormalWmunu != 0:
-            datagroups.addNormSystematic(
-                name="CMS_Wmunu",
-                processes=["Wmunu"],
-                groups=[
-                    f"CMS_background",
-                    *(
-                        ["experiment", "expNoLumi", "expNoCalib"]
-                        if args.logNormalWmunu > 0
-                        else []
-                    ),
-                ],
-                passToFakes=passSystToFakes,
-                noi=args.logNormalWmunu < 0,
-                noConstraint=args.logNormalWmunu < 0,
-                norm=abs(args.logNormalWmunu),
-            )
-        if args.logNormalWtaunu != 0:
-            datagroups.addNormSystematic(
-                name="CMS_Wtaunu",
-                processes=["Wtaunu"],
-                groups=[
-                    f"CMS_background",
-                    *(
-                        ["experiment", "expNoLumi", "expNoCalib"]
-                        if args.logNormalWmunu > 0
-                        else []
-                    ),
-                ],
-                passToFakes=passSystToFakes,
-                noi=args.logNormalWtaunu < 0,
-                noConstraint=args.logNormalWtaunu < 0,
-                norm=abs(args.logNormalWtaunu),
-            )
-
         if (
             args.logNormalFake > 0.0
             and datagroups.fakeName in datagroups.groups.keys()
@@ -2326,29 +2319,149 @@ def setup(
                     norm=args.logNormalFake,
                 )
 
-        if "Top" in datagroups.groups:
-            datagroups.addNormSystematic(
-                name="CMS_Top",
-                processes=["Top"],
-                groups=[f"CMS_background", "experiment", "expNoLumi", "expNoCalib"],
-                passToFakes=passSystToFakes,
-                norm=1.06,
-            )
-        if "Diboson" in datagroups.groups:
-            datagroups.addNormSystematic(
-                name="CMS_VV",
-                processes=["Diboson"],
-                groups=[f"CMS_background", "experiment", "expNoLumi", "expNoCalib"],
-                passToFakes=passSystToFakes,
-                norm=1.16,
-            )
-    elif "Other" in datagroups.groups:
+    if args.logNormalWmunu != 0:
+        datagroups.addNormSystematic(
+            name="CMS_Wmunu",
+            processes=["Wmunu"],
+            groups=[
+                f"CMS_background",
+                *(
+                    ["experiment", "expNoLumi", "expNoCalib"]
+                    if args.logNormalWmunu > 0
+                    else []
+                ),
+            ],
+            passToFakes=passSystToFakes,
+            noi=args.logNormalWmunu < 0,
+            noConstraint=args.logNormalWmunu < 0,
+            norm=abs(args.logNormalWmunu),
+        )
+    if args.logNormalWtaunu != 0:
+        datagroups.addNormSystematic(
+            name="CMS_Wtaunu",
+            processes=["Wtaunu"],
+            groups=[
+                f"CMS_background",
+                *(
+                    ["experiment", "expNoLumi", "expNoCalib"]
+                    if args.logNormalWmunu > 0
+                    else []
+                ),
+            ],
+            passToFakes=passSystToFakes,
+            noi=args.logNormalWtaunu < 0,
+            noConstraint=args.logNormalWtaunu < 0,
+            norm=abs(args.logNormalWtaunu),
+        )
+
+    # Background normalisations, applied wherever the process exists rather than
+    # only in the W mass analysis. The dilepton datagroups used to merge W, top,
+    # single top and diboson into one "Other" carrying a single 15%; now that
+    # they are separate processes they take their own, matching the single-muon
+    # channel: 6% on top, 16% on diboson.
+    if "Top" in datagroups.groups:
+        datagroups.addNormSystematic(
+            name="CMS_Top",
+            processes=["Top"],
+            groups=[f"CMS_background", "experiment", "expNoLumi", "expNoCalib"],
+            passToFakes=passSystToFakes,
+            norm=1.06,
+        )
+    if "Diboson" in datagroups.groups:
+        datagroups.addNormSystematic(
+            name="CMS_VV",
+            processes=["Diboson"],
+            groups=[f"CMS_background", "experiment", "expNoLumi", "expNoCalib"],
+            passToFakes=passSystToFakes,
+            norm=1.16,
+        )
+    if "Other" in datagroups.groups:
         datagroups.addNormSystematic(
             name="CMS_background",
             processes=["Other"],
             groups=[f"CMS_background", "experiment", "expNoLumi", "expNoCalib"],
             norm=1.15,
         )
+    # Per-channel background normalisations, uncorrelated between channels, on
+    # top of the shared CMS_Top / CMS_VV above. Those two are cross-section
+    # uncertainties and stay correlated with the single-muon channel; these
+    # absorb channel-specific experimental effects instead -- chiefly that a
+    # fake muon's efficiency is not the prompt-muon efficiency, so the
+    # background-to-signal normalisation differs between the pass and the fail
+    # categories. W is grouped as Wmunu+Wtaunu: it is one prompt muon plus a
+    # fake either way, so the two share the effect being covered.
+    per_channel_bkg = [
+        ("W", ["Wmunu", "Wtaunu"]),
+        ("Top", ["Top"]),
+        ("VV", ["Diboson"]),
+    ]
+    if not wmass and args.logNormalBkgPerChannel:
+        norms = list(args.logNormalBkgPerChannel)
+        ngrp = len(per_channel_bkg)
+        if len(norms) == 1:
+            norms = norms * ngrp
+        elif len(norms) > ngrp:
+            # one (W, Top, VV) triple per channel, in channel order. Worth
+            # having because the signal region and the fail categories are
+            # different situations: in the signal region both muons are
+            # prompt, so the backgrounds there are covered by their cross
+            # section and by the efficiency nuisances already, while in the
+            # fail categories the second muon is a fake whose efficiency is
+            # not the prompt one.
+            if len(norms) % ngrp:
+                raise ValueError(
+                    "--logNormalBkgPerChannel takes 1, "
+                    f"{ngrp} (W, Top, VV) or a multiple of {ngrp} values "
+                    f"(one triple per channel), got {len(norms)}"
+                )
+            m = re.fullmatch(r"ch(\d+)", channel)
+            if m is None:
+                raise ValueError(
+                    "--logNormalBkgPerChannel with one triple per channel "
+                    f"needs channel names of the form 'chN', got '{channel}'"
+                )
+            ich = int(m.group(1))
+            if (ich + 1) * ngrp > len(norms):
+                raise ValueError(
+                    f"--logNormalBkgPerChannel has {len(norms) // ngrp} "
+                    f"triples but channel '{channel}' needs at least {ich + 1}"
+                )
+            norms = norms[ich * ngrp : (ich + 1) * ngrp]
+        elif len(norms) != ngrp:
+            raise ValueError(
+                "--logNormalBkgPerChannel takes 1 or "
+                f"{ngrp} values (W, Top, VV), got {len(norms)}"
+            )
+        for (syst_name, procs), norm in zip(per_channel_bkg, norms):
+            present = [p for p in procs if p in datagroups.groups]
+            if not present or norm == 1.0:
+                continue
+            datagroups.addNormSystematic(
+                name=f"CMS_{syst_name}_{channel}",
+                processes=present,
+                groups=[
+                    "CMS_background",
+                    "CMS_background_perChannel",
+                    "experiment",
+                    "expNoLumi",
+                    "expNoCalib",
+                ],
+                passToFakes=passSystToFakes,
+                noi=norm < 0,
+                noConstraint=norm < 0,
+                norm=abs(norm),
+            )
+    elif not wmass and not args.logNormalWmunu and not args.logNormalWtaunu:
+        # W is signal in the W mass analysis and carries no normalisation
+        # uncertainty there. Here it is a background, and it used to be covered
+        # by the lumped "Other" 15%; it no longer is, so say so rather than
+        # dropping it silently.
+        if any(w in datagroups.groups for w in ("Wmunu", "Wtaunu")):
+            logger.warning(
+                "W is a background in this channel and has no normalisation "
+                "uncertainty; pass --logNormalBkgPerChannel (per-channel, "
+                "recommended) or --logNormalWmunu / --logNormalWtaunu"
+            )
 
     if (
         (datagroups.fakeName != "QCD" and args.qcdProcessName != "QCD")

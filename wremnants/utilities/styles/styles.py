@@ -102,6 +102,15 @@ process_supergroups = {
     },
     "z_dilepton": {
         "Zmumu": ["Zmumu"],
+        # W, top and diboson are separate processes in the dilepton datagroups,
+        # so show them separately: they behave differently in dilepton mass
+        # (W and top nearly flat, diboson peaked at mZ). Anything listed here
+        # but absent is skipped, and anything NOT listed is dropped from the
+        # stack, so new groups have to be added here too.
+        "Top": ["Top"],
+        "Diboson": ["Diboson"],
+        "Wmunu": ["Wmunu"],
+        "Wtaunu": ["Wtaunu"],
         "Other": ["Other", "Ztautau", "PhotonInduced"],
     },
     "w_lowpu": {
