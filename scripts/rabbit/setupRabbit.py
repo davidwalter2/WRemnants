@@ -2414,25 +2414,31 @@ def setup(
                     f"{ngrp} (W, Top, VV) or a multiple of {ngrp} values "
                     f"(one triple per channel), got {len(norms)}"
                 )
+            # masked and BSM channels are named differently ("ch1_masked",
+            # "Wmunu_masked"); they hold the gen-level prediction and no
+            # background, so they simply get none of these.
             m = re.fullmatch(r"ch(\d+)", channel)
             if m is None:
-                raise ValueError(
-                    "--logNormalBkgPerChannel with one triple per channel "
-                    f"needs channel names of the form 'chN', got '{channel}'"
+                logger.debug(
+                    f"Channel '{channel}' is not of the form 'chN', "
+                    "no per-channel background normalisation for it"
                 )
-            ich = int(m.group(1))
-            if (ich + 1) * ngrp > len(norms):
-                raise ValueError(
-                    f"--logNormalBkgPerChannel has {len(norms) // ngrp} "
-                    f"triples but channel '{channel}' needs at least {ich + 1}"
-                )
-            norms = norms[ich * ngrp : (ich + 1) * ngrp]
+                norms = None
+            else:
+                ich = int(m.group(1))
+                if (ich + 1) * ngrp > len(norms):
+                    raise ValueError(
+                        f"--logNormalBkgPerChannel has {len(norms) // ngrp} "
+                        f"triples but channel '{channel}' needs at least "
+                        f"{ich + 1}"
+                    )
+                norms = norms[ich * ngrp : (ich + 1) * ngrp]
         elif len(norms) != ngrp:
             raise ValueError(
                 "--logNormalBkgPerChannel takes 1 or "
                 f"{ngrp} values (W, Top, VV), got {len(norms)}"
             )
-        for (syst_name, procs), norm in zip(per_channel_bkg, norms):
+        for (syst_name, procs), norm in zip(per_channel_bkg, norms or []):
             present = [p for p in procs if p in datagroups.groups]
             if not present or norm == 1.0:
                 continue
