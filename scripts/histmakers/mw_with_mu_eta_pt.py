@@ -128,6 +128,17 @@ parser.add_argument(
     "--noVetoSF", action="store_true", help="Don't use SF for the veto, for tests"
 )
 parser.add_argument(
+    "--vetoCloseByMuonMass",
+    type=float,
+    default=None,
+    help="""Veto events with an additional opposite-charge tracker or global muon (down to
+    the 3 GeV threshold of the NanoAOD muon collection) that forms an invariant mass below this
+    value (in GeV) with the selected muon.
+    It suppresses low-mass Z/gamma*->mumu and quarkonia, whose second muon is often too soft
+    or, being collimated, not reconstructed as a global muon to be caught by the standard veto
+    (e.g. use 12 to cover the Upsilon states). Not applied by default""",
+)
+parser.add_argument(
     "--scaleDYvetoFraction",
     type=float,
     default=-1.0,
@@ -1072,6 +1083,8 @@ def build_graph(df, dataset):
     )
 
     df = muon_selections.veto_electrons(df)
+    if args.vetoCloseByMuonMass is not None:
+        df = muon_selections.veto_close_by_muons(df, massMax=args.vetoCloseByMuonMass)
     df = muon_selections.apply_met_filters(df)
 
     if args.makeMCefficiency:

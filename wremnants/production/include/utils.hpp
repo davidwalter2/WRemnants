@@ -99,6 +99,21 @@ RVec<double> vectDeltaR2(RVec<float> eta1, RVec<float> phi1, RVec<float> eta2,
   return vect;
 }
 
+// invariant mass of each element of the collection paired with a single object
+Vec_f pairMassesWithSingle(const Vec_f &pt, const Vec_f &eta, const Vec_f &phi,
+                           float pt0, float eta0, float phi0,
+                           double mass = muon_mass) {
+  const ROOT::Math::PxPyPzEVector mom0(
+      ROOT::Math::PtEtaPhiMVector(pt0, eta0, phi0, mass));
+  Vec_f res(pt.size(), 0.);
+  for (unsigned int i = 0; i < res.size(); ++i) {
+    const ROOT::Math::PxPyPzEVector mom(
+        ROOT::Math::PtEtaPhiMVector(pt[i], eta[i], phi[i], mass));
+    res[i] = (mom0 + mom).mass();
+  }
+  return res;
+}
+
 Vec_i cleanJetsFromLeptons(const Vec_f &Jet_eta, const Vec_f &Jet_phi,
                            const Vec_f &Muon_eta, const Vec_f &Muon_phi,
                            const Vec_f &Electron_eta,
