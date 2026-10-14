@@ -1328,6 +1328,9 @@ def build_graph(df, dataset):
     nominal = df.HistoBoost("nominal", axes, [*cols, "nominal_weight"])
     results.append(nominal)
 
+    if not args.noRecoil and args.recoilHists:
+        df = recoilHelper.add_recoil_qtrw_hist(df, results, axes, cols, "nominal")
+
     if dataset.group == "Top":
         # the size of the top pt reweighting itself is taken as its uncertainty
         df = df.Define("nominal_weight_noTopPt", "nominal_weight/topPtWeight")

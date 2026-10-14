@@ -150,6 +150,11 @@ class Recoil:
         if getattr(args, "recoilModel", None):
             recoil_tflite = args.recoilModel
         logger.info(f"Recoil calibration model: {recoil_tflite}")
+        if getattr(args, "recoilQtReweighting", None):
+            self.vpt_reweight_helper_mc_data = VPTReweightHelper(
+                args.recoilQtReweighting
+            )
+            logger.info(f"Data/MC weights in the boson pt: {args.recoilQtReweighting}")
 
         self.recoilHelper, self.nstat = RecoilCalibrationHelper(recoil_tflite, args)
         self.recoil_systs = RecoilCalibrationSystematicHelpers(recoil_tflite)
@@ -335,6 +340,18 @@ class Recoil:
         return self.recoil_Z(
             df, results, dataset, samples.zprocs_recoil, leps_uncorr, leps_corr
         )
+
+    def add_recoil_qtrw_hist(self, df, results, axes, cols, hName):
+        """
+        The histogram hName_qtrw with the calibrated Z reweighted to data in the reconstructed
+        boson pt (--recoilQtReweighting), to separate the boson pt from the recoil calibration
+        """
+        results.append(
+            df.HistoBoost(
+                f"{hName}_qtrw", axes, [*cols, "nominal_weight_vptrw_mc_data"]
+            )
+        )
+        return df
 
     def recoil_W(
         self,
