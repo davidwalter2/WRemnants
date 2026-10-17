@@ -419,6 +419,28 @@ def build_graph(df, dataset):
         nominal_axes += [axis_helicitygen]
         nominal_cols += ["helicity_idxs", "helicity_moments"]
 
+    # pre-FSR boson pT up to 1 TeV, e.g. for the effect of --largePtScales above ~80 GeV
+    axis_ptVgen_wide = hist.axis.Variable(
+        np.concatenate(
+            [
+                np.arange(0, 100, 2),
+                np.arange(100, 200, 5),
+                np.arange(200, 400, 10),
+                [400, 500, 600, 800, 1000],
+            ]
+        ),
+        name="ptVgen",
+        underflow=False,
+    )
+    results.append(
+        df.HistoBoost(
+            "nominal_gen_ptVgen_wide",
+            [axis_ptVgen_wide],
+            ["ptVgen", "nominal_weight"],
+            storage=hist.storage.Weight(),
+        )
+    )
+
     if args.stitchingHists and isZ:
         # across the generator mass boundaries of the DY samples (10 and 50 GeV); the LHE boson
         # pT allows a common phase space with samples that have a generator cut on the Born pT

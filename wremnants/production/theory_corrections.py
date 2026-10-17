@@ -531,7 +531,7 @@ def define_theory_weights_and_corrs(
         if df.HasColumn("MEParamWeightAltSet3"):
             # MiNNLO largeptscales variation: scales ~ pT_V instead of ~ m_V at large pT_V
             logger.info(f"Reweight {dataset_name} with the largeptscales weight")
-            df = df.Define("extra_weight", "MEParamWeightAltSet3[0]")
+            df = df.Define("largeptscales_weight", "MEParamWeightAltSet3[0]")
         else:
             logger.info(f"No largeptscales weight for {dataset_name}, not reweighted")
     df = define_nominal_weight(df)
@@ -573,6 +573,9 @@ def build_weight_expr(df, exclude_weights=[]):
     if "central_weight" in valid_cols:
         logger.info("Adding additional central weight 'central_weight'")
         found_weights.append("central_weight")
+
+    if "largeptscales_weight" in valid_cols:
+        found_weights.append("largeptscales_weight")
 
     weight_expr = "*".join(found_weights)
 

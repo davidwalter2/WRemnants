@@ -238,10 +238,10 @@ def common_parser(analysis_label=""):
         help="TFLite model of the recoil calibration, instead of the one in wremnants-data for the chosen MET",
     )
     parser.add_argument(
-        "--recoilModel",
+        "--recoilQtReweighting",
         type=str,
         default=None,
-        help="TFLite model of the recoil calibration, instead of the one in wremnants-data for the chosen MET",
+        help="Data/MC weights in the reconstructed boson pt (json with vpt_bins, weights) for the qT-reweighted validation histograms of --recoilHists, instead of the ones in wremnants-data",
     )
     parser.add_argument(
         "--largePtScales",
