@@ -106,6 +106,36 @@ private:
   double pt_max;
 };
 
+class PiecewiseLinearHelper {
+
+  // linear interpolation between (x, y) nodes, clamped to the first/last y
+  // outside the node range
+public:
+  PiecewiseLinearHelper(const std::vector<double> &x_,
+                        const std::vector<double> &y_) {
+    x = x_;
+    y = y_;
+  }
+
+  double operator()(const double &v) {
+    if (v <= x.front())
+      return y.front();
+    if (v >= x.back())
+      return y.back();
+    for (unsigned int i = 1; i < x.size(); i++) {
+      if (v < x.at(i)) {
+        const double f = (v - x.at(i - 1)) / (x.at(i) - x.at(i - 1));
+        return y.at(i - 1) + f * (y.at(i) - y.at(i - 1));
+      }
+    }
+    return y.back();
+  }
+
+private:
+  std::vector<double> x;
+  std::vector<double> y;
+};
+
 class ResponseCorrector {
 
 public:

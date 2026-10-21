@@ -1496,6 +1496,18 @@ def build_graph(df, dataset):
             "wrem::zqtproj0_angleSign(goodMuons_pt0, goodMuons_phi0, MET_corr_rec_qtExtrap_pt, MET_corr_rec_qtExtrap_phi)",
         )
 
+    if not args.noRecoil and args.recoilTransferUnc:
+        # recoil calibration scaled by the relative W-Z residual difference, covering
+        # the Z->W transfer, see recoil_tools.py
+        df = df.Define(
+            "transverseMass_recoilTransfer",
+            "wrem::mt_2(goodMuons_pt0, goodMuons_phi0, MET_corr_rec_transfer_pt, MET_corr_rec_transfer_phi)",
+        )
+        df = df.Define(
+            "goodMuons_angleSignUt_recoilTransfer0",
+            "wrem::zqtproj0_angleSign(goodMuons_pt0, goodMuons_phi0, MET_corr_rec_transfer_pt, MET_corr_rec_transfer_phi)",
+        )
+
     # Define dedicated systematics from scaling/smearing met_pt and smearing met_phi.
     # The used values are derived looking at template variations, but not optimized.
     # Their size can be customized in setupRabbit.py with the 'scale' argument of datagroups.addSystematic()
@@ -2319,6 +2331,25 @@ def build_graph(df, dataset):
                 "nominal_recoilQtExtrap",
                 axes,
                 [*cols_recoilQtExtrap, "nominal_weight"],
+            )
+
+        if (
+            not args.noRecoil
+            and args.recoilTransferUnc
+            and dataset.name in samples.wprocs_recoil
+        ):
+            cols_recoilTransfer = [
+                x.replace("transverseMass", "transverseMass_recoilTransfer").replace(
+                    "goodMuons_angleSignUt0", "goodMuons_angleSignUt_recoilTransfer0"
+                )
+                for x in cols
+            ]
+            systematics.add_syst_hist(
+                results,
+                df,
+                "nominal_recoilTransfer",
+                axes,
+                [*cols_recoilTransfer, "nominal_weight"],
             )
 
         if args.makeMCefficiency:

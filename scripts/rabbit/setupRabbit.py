@@ -3043,6 +3043,28 @@ def setup(
             passToFakes=passSystToFakes,
         )
 
+    # calibration scaled by the relative W-Z difference of the MC residual (histmaker
+    # --recoilTransferUnc), covering the Z->W transfer of the calibration
+    recoilTransferSamples = groupsWithHist("nominal_recoilTransfer")
+    if len(recoilTransferSamples):
+        logger.info(
+            f"Apply the recoil Z->W transfer uncertainty to {recoilTransferSamples}"
+        )
+        datagroups.addSystematic(
+            "recoilTransfer",
+            mirror=True,
+            processes=recoilTransferSamples,
+            groups=[
+                "recoil_transfer",
+                "recoil",
+                "experiment",
+                "expNoLumi",
+                "expNoCalib",
+            ],
+            systAxes=[],
+            passToFakes=passSystToFakes,
+        )
+
     if lowPU:
         if datagroups.flavor in ["e", "ee"] and False:
             # disable, prefiring for muons currently broken? (fit fails)

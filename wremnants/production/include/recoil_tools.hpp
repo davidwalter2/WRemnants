@@ -243,6 +243,69 @@ proxy_gen_v(const ROOT::Math::PtEtaPhiMVector lep_gen,
   return res;
 }
 
+// category of the initial state, to trace the production-mechanism dependence
+// of the recoil: 0 = light qqbar (u/d only), 1 = strange, 2 = charm, 3 = bottom
+// (heaviest quark decides), 4 = quark-gluon, 5 = gluon-gluon, 6 = other
+int initial_state_category(const int id1, const int id2) {
+  const bool g1 = id1 == 21, g2 = id2 == 21;
+  if (g1 && g2)
+    return 5;
+  if (g1 || g2)
+    return 4;
+  const int amax = std::max(std::abs(id1), std::abs(id2));
+  if (amax >= 1 && amax <= 2)
+    return 0;
+  if (amax == 3)
+    return 1;
+  if (amax == 4)
+    return 2;
+  if (amax == 5)
+    return 3;
+  return 6;
+}
+
+// generator-level ISR observables from the GenJet collection, cleaned against
+// the given (charged) leptons: {njets (pt>30, |eta|<4.7), |eta| of the leading
+// clean jet (-1 if none), forward HT fraction sum_pt(|eta|>2.4)/sum_pt for
+// jets with pt>15 (-1 if no activity)}
+Vec_d gen_jet_mechanism_vars(const Vec_f &jet_pt, const Vec_f &jet_eta,
+                             const Vec_f &jet_phi, const Vec_d &lep_eta,
+                             const Vec_d &lep_phi) {
+  int njet = 0;
+  double lead_pt = -1, lead_abseta = -1;
+  double ht_central = 0, ht_forward = 0;
+  for (unsigned int i = 0; i < jet_pt.size(); ++i) {
+    if (jet_pt[i] < 15)
+      continue;
+    bool clean = true;
+    for (unsigned int j = 0; j < lep_eta.size(); ++j) {
+      if (deltaR2(jet_eta[i], jet_phi[i], lep_eta[j], lep_phi[j]) < 0.16) {
+        clean = false;
+        break;
+      }
+    }
+    if (!clean)
+      continue;
+    if (std::abs(jet_eta[i]) < 2.4)
+      ht_central += jet_pt[i];
+    else
+      ht_forward += jet_pt[i];
+    if (jet_pt[i] > 30 && std::abs(jet_eta[i]) < 4.7) {
+      njet++;
+      if (jet_pt[i] > lead_pt) {
+        lead_pt = jet_pt[i];
+        lead_abseta = std::abs(jet_eta[i]);
+      }
+    }
+  }
+  const double ht = ht_central + ht_forward;
+  Vec_d res(3, 0);
+  res[0] = njet;
+  res[1] = lead_abseta;
+  res[2] = ht > 0 ? ht_forward / ht : -1;
+  return res;
+}
+
 template <size_t N_SYST, typename First, typename... Rest>
 Eigen::TensorFixedSize<double, Eigen::Sizes<N_SYST>>
 concatWeights(First nominal_weight, Rest... args) {

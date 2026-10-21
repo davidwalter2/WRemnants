@@ -18,14 +18,6 @@ except:
 
     Interpreter = tf.lite.Interpreter
 
-# prefer newer package if available
-# (This avoids the requirement to rebuild the tensorflow python library to fix the symbol collisions)
-try:
-    from ai_edge_litert.interpreter import Interpreter
-except:
-    import tensorflow as tf
-
-    Interpreter = tf.lite.Interpreter
 
 ROOT.gInterpreter.Declare('#include "recoil_tools.hpp"')
 ROOT.gInterpreter.Declare('#include "recoil_helper.hpp"')
@@ -139,6 +131,28 @@ class Recoil:
             recoil_tflite, "syst_bkg_perp", args
         )
 
+        # Relative W-Z difference of the MC residual, r(qt) = (<u_par+qt>_W± -
+        # <u_par+qt>_Z) / <u_par+qt>_Z, measured along the gen boson proxy against the
+        # Z of the wlike machinery (which reproduces the MC pdf of the calibration to
+        # <= 0.03 GeV). Used for the Z->W transfer uncertainty (--recoilTransferUnc):
+        # under the ansatz that the data-MC mismodelling is proportional to the
+        # process's residual, the error on the applied correction is the correction
+        # scaled by r. Values from the 2026-08-26 production-mechanism study
+        # (DeepMETPVRobust, highPU); nodes at the qt bin centers, clamped outside.
+        transfer_qt = [2.5, 7.5, 12.5, 17.5, 25.0, 35.0, 45.0, 60.0, 85.0, 125.0]
+        transfer_r_plus = [
+            0.006, -0.007, -0.010, -0.009, -0.004, -0.004, -0.016, -0.039, -0.063, -0.044,
+        ]
+        transfer_r_minus = [
+            -0.001, -0.018, -0.033, -0.045, -0.054, -0.069, -0.077, -0.085, -0.089, -0.017,
+        ]
+        self.recoil_transfer_plus = ROOT.wrem.PiecewiseLinearHelper(
+            transfer_qt, transfer_r_plus
+        )
+        self.recoil_transfer_minus = ROOT.wrem.PiecewiseLinearHelper(
+            transfer_qt, transfer_r_minus
+        )
+
         # self.recoil_pdf_data_para = RecoilCalibrationUncertaintyHelper(recoil_tflite, "pdf_data_para", args)
         # self.recoil_pdf_data_perp = RecoilCalibrationUncertaintyHelper(recoil_tflite, "pdf_data_perp", args)
         # self.recoil_pdf_mc_para = RecoilCalibrationUncertaintyHelper(recoil_tflite, "pdf_mc_para", args)
@@ -173,6 +187,8 @@ class Recoil:
         self.axis_sumEt = hist.axis.Regular(500, 0, 5000, name="recoil_sumEt")
         self.axis_sumEt_sqrt = hist.axis.Regular(100, 0, 100, name="recoil_sumEt_sqrt")
         self.axis_rapidity = hist.axis.Regular(24, -2.4, 2.4, name="recoil_rapidity")
+        # coarser than axis_sumEt, for the histograms differential in qt as well
+        self.axis_sumEt_coarse = hist.axis.Regular(30, 0, 3000, name="recoil_sumEt")
 
         self.axis_qt = hist.axis.Regular(200, 0, 200, name="qt", underflow=False)
         self.axis_qt_gen = hist.axis.Regular(
@@ -390,6 +406,7 @@ class Recoil:
 
         # phi corrected MET (XY corrections)
         self.df = self.df.Define("npvs", "(int)PV_npvsGood")
+        self.df = self.df.Define("njets", "Jet_pt.size()")
         if self.met_xy_helper_data != None and self.met_xy_helper_mc != None:
             self.df = self.df.Define(
                 "met_corr_xy",
@@ -754,6 +771,35 @@ class Recoil:
         )
         self.add_histo("v_gen_pt_npv", ["v_pt", "npvs"], [self.axis_qt, self.axis_npv])
 
+        # residual vs qt in bins of the rapidity and of sumEt: the calibration is
+        # conditional on qt only, these allow to test whether the data/MC correction it
+        # applies depends on quantities in which the W and the Z samples differ
+        self.add_histo(
+            "recoil_corr_xy_para_qt_v_pt_y",
+            ["v_pt", "v_y", "recoil_corr_xy_para_qt"],
+            [self.axis_qt, self.axis_rapidity, self.axis_recoil_para_qt],
+        )
+        self.add_histo(
+            "recoil_corr_xy_perp_v_pt_y",
+            ["v_pt", "v_y", "recoil_corr_xy_perp"],
+            [self.axis_qt, self.axis_rapidity, self.axis_recoil_perp],
+        )
+        self.add_histo(
+            "recoil_corr_xy_para_qt_v_pt_njets",
+            ["v_pt", "njets", "recoil_corr_xy_para_qt"],
+            [self.axis_qt, self.axis_njets, self.axis_recoil_para_qt],
+        )
+        self.add_histo(
+            "recoil_corr_xy_para_qt_v_pt_sumEt",
+            ["v_pt", "RawMET_sumEt", "recoil_corr_xy_para_qt"],
+            [self.axis_qt, self.axis_sumEt_coarse, self.axis_recoil_para_qt],
+        )
+        self.add_histo(
+            "recoil_corr_xy_perp_v_pt_sumEt",
+            ["v_pt", "RawMET_sumEt", "recoil_corr_xy_perp"],
+            [self.axis_qt, self.axis_sumEt_coarse, self.axis_recoil_perp],
+        )
+
         # recoil vs rapidity
         self.add_histo(
             "recoil_corr_xy_para_y",
@@ -793,7 +839,6 @@ class Recoil:
     def auxHists(self):
 
         self.df = self.df.Define("RawMET_sumEt_sqrt", "sqrt(RawMET_sumEt)")
-        self.df = self.df.Define("njets", "Jet_pt.size()")
         self.add_histo("njets", ["njets"], [self.axis_njets])
         self.add_histo("RawMET_sumEt", ["RawMET_sumEt"], [self.axis_sumEt])
 
@@ -1007,6 +1052,16 @@ class Recoil:
             # select the gen variable
             self.df = self.df.Alias("v_gen_pt", "v_gen_pt_proxy_postfsr")
             self.df = self.df.Alias("v_gen_phi", "v_gen_phi_proxy_postfsr")
+            self.df = self.df.Define("v_gen_y", "proxy_gen_postfsr.Rapidity()")
+
+            # charged gen leptons to clean the GenJets against, for the
+            # production-mechanism histograms (see setup_recoil_gen)
+            self.df = self.df.Define(
+                "gen_clean_lep_eta", "wrem::Vec_d{lepGen.eta(), antilepGen.eta()}"
+            )
+            self.df = self.df.Define(
+                "gen_clean_lep_phi", "wrem::Vec_d{lepGen.phi(), antilepGen.phi()}"
+            )
 
             # reweighthings
             if self.vpt_reweight_helper_mc_data != None:
@@ -1137,6 +1192,24 @@ class Recoil:
                 self.df = self.df.Define(
                     "met_lep2_phi", "gen_partner_in_met ? gen_partner.phi() : 0."
                 )
+
+                # charged gen leptons to clean the GenJets against, for the
+                # production-mechanism histograms (see setup_recoil_gen)
+                self.df = self.df.Define(
+                    "gen_mu", "lep_corr_charge == 1 ? antilepGen : lepGen"
+                )
+                self.df = self.df.Define(
+                    "gen_partner_charged",
+                    "std::abs(gen_partner_pdgId) == 11 || std::abs(gen_partner_pdgId) == 13",
+                )
+                self.df = self.df.Define(
+                    "gen_clean_lep_eta",
+                    "wrem::Vec_d res; res.push_back(gen_mu.eta()); if (gen_partner_charged) res.push_back(gen_partner.eta()); return res;",
+                )
+                self.df = self.df.Define(
+                    "gen_clean_lep_phi",
+                    "wrem::Vec_d res; res.push_back(gen_mu.phi()); if (gen_partner_charged) res.push_back(gen_partner.phi()); return res;",
+                )
             self.df = self.df.Define("v_gen_pt_proxy_postfsr", "proxy_gen_postfsr.pt()")
             self.df = self.df.Define(
                 "v_gen_phi_proxy_postfsr", "proxy_gen_postfsr.Phi()"
@@ -1158,6 +1231,7 @@ class Recoil:
             # select the gen variable
             self.df = self.df.Alias("v_gen_pt", "v_gen_pt_proxy_postfsr")
             self.df = self.df.Alias("v_gen_phi", "v_gen_phi_proxy_postfsr")
+            self.df = self.df.Define("v_gen_y", "proxy_gen_postfsr.Rapidity()")
 
             # reweighthings
             if self.vpt_reweight_helper_mc_data != None:
@@ -1243,6 +1317,88 @@ class Recoil:
         self.add_histo(
             "v_gen_pt_npv", ["v_gen_pt", "npvs"], [self.axis_qt, self.axis_npv]
         )
+
+        # residual vs qt in bins of the boson rapidity and of sumEt, to fold with the
+        # same distributions measured on the Z and assess the transfer of the calibration
+        self.add_histo(
+            "recoil_corr_xy_para_qt_gen_v_gen_pt_y",
+            ["v_gen_pt", "v_gen_y", "recoil_corr_xy_para_qt_gen"],
+            [self.axis_qt, self.axis_rapidity, self.axis_recoil_para_qt],
+        )
+        self.add_histo(
+            "recoil_corr_xy_perp_gen_v_gen_pt_y",
+            ["v_gen_pt", "v_gen_y", "recoil_corr_xy_perp_gen"],
+            [self.axis_qt, self.axis_rapidity, self.axis_recoil_perp],
+        )
+        self.add_histo(
+            "recoil_corr_xy_para_qt_gen_v_gen_pt_njets",
+            ["v_gen_pt", "njets", "recoil_corr_xy_para_qt_gen"],
+            [self.axis_qt, self.axis_njets, self.axis_recoil_para_qt],
+        )
+        self.add_histo(
+            "recoil_corr_xy_para_qt_gen_v_gen_pt_sumEt",
+            ["v_gen_pt", "RawMET_sumEt", "recoil_corr_xy_para_qt_gen"],
+            [self.axis_qt, self.axis_sumEt_coarse, self.axis_recoil_para_qt],
+        )
+        self.add_histo(
+            "recoil_corr_xy_perp_gen_v_gen_pt_sumEt",
+            ["v_gen_pt", "RawMET_sumEt", "recoil_corr_xy_perp_gen"],
+            [self.axis_qt, self.axis_sumEt_coarse, self.axis_recoil_perp],
+        )
+
+        # residual vs qt in bins of generator-level production-mechanism variables,
+        # to trace the origin of the W-Z (and W+-W-) residual differences the reco
+        # observables (npv, y, sumEt, njets) do not capture: the initial-state
+        # flavor and the kinematics of the generator-level ISR
+        if self.df.HasColumn("gen_clean_lep_eta"):
+            self.df = self.df.Define(
+                "recoil_isr_cat",
+                "wrem::initial_state_category(Generator_id1, Generator_id2)",
+            )
+            self.df = self.df.Define(
+                "gen_jet_mech",
+                "wrem::gen_jet_mechanism_vars(GenJet_pt, GenJet_eta, GenJet_phi, gen_clean_lep_eta, gen_clean_lep_phi)",
+            )
+            self.df = self.df.Define("gen_njets_clean", "gen_jet_mech[0]")
+            self.df = self.df.Define("gen_leadjet_abseta", "gen_jet_mech[1]")
+            self.df = self.df.Define("gen_fwd_ht_frac", "gen_jet_mech[2]")
+
+            axis_qt_mech = hist.axis.Variable(
+                [0, 5, 10, 15, 20, 30, 40, 50, 70, 100, 150],
+                name="qt_gen",
+                underflow=False,
+            )
+            axis_isr_cat = hist.axis.Integer(
+                0, 7, name="isr_cat", underflow=False, overflow=False
+            )
+            axis_njet_gen = hist.axis.Regular(
+                6, -0.5, 5.5, name="njet_gen", underflow=False
+            )
+            # first bin holds the events without a clean jet (lead_abseta = -1)
+            axis_jet_abseta = hist.axis.Variable(
+                [-1.5, 0, 0.5, 1.0, 1.7, 2.4, 3.2, 4.7], name="lead_jet_abseta"
+            )
+            # first bin holds the events without any activity (frac = -1)
+            axis_fwd_frac = hist.axis.Variable(
+                [-1.5, -0.5, 0.05, 0.2, 0.5, 1.0001], name="fwd_ht_frac"
+            )
+
+            for var, ax in [
+                ("recoil_isr_cat", axis_isr_cat),
+                ("gen_njets_clean", axis_njet_gen),
+                ("gen_leadjet_abseta", axis_jet_abseta),
+                ("gen_fwd_ht_frac", axis_fwd_frac),
+            ]:
+                self.add_histo(
+                    f"recoil_mech_{var}_para",
+                    ["v_gen_pt", var, "recoil_corr_xy_para_qt_gen"],
+                    [axis_qt_mech, ax, self.axis_recoil_para_qt],
+                )
+            self.add_histo(
+                "recoil_mech_recoil_isr_cat_perp",
+                ["v_gen_pt", "recoil_isr_cat", "recoil_corr_xy_perp_gen"],
+                [axis_qt_mech, axis_isr_cat, self.axis_recoil_perp],
+            )
 
     def apply_recoil_Z(self):
 
@@ -1465,6 +1621,35 @@ class Recoil:
                     "met_corr_rec_qt_extrap_phi", "met_corr_rec_qt_extrap[1]"
                 )
 
+            if self.args.recoilTransferUnc:
+                # variation covering the Z->W transfer of the calibration: the applied
+                # correction scaled by the measured relative W-Z residual difference,
+                # per charge; the Z processes are the reference and get no variation
+                if "Wplus" in self.dataset.name:
+                    transfer_helper = self.recoil_transfer_plus
+                elif "Wminus" in self.dataset.name:
+                    transfer_helper = self.recoil_transfer_minus
+                else:
+                    transfer_helper = None
+                if transfer_helper is not None:
+                    self.df = self.df.Define(
+                        "recoil_transfer_r", transfer_helper, ["v_gen_pt"]
+                    )
+                    self.df = self.df.Define(
+                        "recoil_corr_rec_para_gen_transfer",
+                        "recoil_corr_rec_para_qt_gen + (recoil_corr_rec_para_qt_gen - recoil_corr_xy_para_qt_gen)*recoil_transfer_r - v_gen_pt",
+                    )
+                    self.df = self.df.Define(
+                        "met_corr_rec_transfer",
+                        "wrem::compute_met_from_recoil(recoil_corr_rec_para_gen_transfer, recoil_corr_rec_perp_gen, met_lep_pt, met_lep_phi, v_gen_pt, v_gen_phi)",
+                    )
+                    self.df = self.df.Define(
+                        "met_corr_rec_transfer_pt", "met_corr_rec_transfer[0]"
+                    )
+                    self.df = self.df.Define(
+                        "met_corr_rec_transfer_phi", "met_corr_rec_transfer[1]"
+                    )
+
         else:
             self.df = self.df.Alias("met_corr_rec_pt", "met_corr_xy_pt")
             self.df = self.df.Alias("met_corr_rec_phi", "met_corr_xy_phi")
@@ -1486,6 +1671,19 @@ class Recoil:
             )
             self.df = self.df.Alias(
                 "MET_corr_rec_qtExtrap_phi", "met_corr_rec_qt_extrap_phi"
+            )
+
+        if self.args.recoilTransferUnc:
+            # no variation for the processes without a recoil calibration and for the
+            # Z processes, which are the reference of the transfer
+            if not self.df.HasColumn("met_corr_rec_transfer_pt"):
+                self.df = self.df.Alias("met_corr_rec_transfer_pt", "met_corr_rec_pt")
+                self.df = self.df.Alias("met_corr_rec_transfer_phi", "met_corr_rec_phi")
+            self.df = self.df.Alias(
+                "MET_corr_rec_transfer_pt", "met_corr_rec_transfer_pt"
+            )
+            self.df = self.df.Alias(
+                "MET_corr_rec_transfer_phi", "met_corr_rec_transfer_phi"
             )
 
         self.recoil_vars_plots_W("uncorr")

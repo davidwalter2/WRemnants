@@ -232,6 +232,11 @@ def common_parser(analysis_label=""):
         help="In the Z analyses, apply the recoil calibration along the gen boson proxy (gen non-triggering lepton + reco triggering lepton), as done for the W, instead of the reconstructed dilepton. For closure tests of the W application",
     )
     parser.add_argument(
+        "--recoilTransferUnc",
+        action="store_true",
+        help="Store a variation of the recoil calibration scaled by the measured relative W-Z difference of the MC residual (per charge), covering the Z-to-W transfer of the calibration under the ansatz that the data-MC mismodelling is proportional to the process's residual (nominal_recoilTransfer)",
+    )
+    parser.add_argument(
         "--recoilQtMax",
         type=float,
         default=None,
