@@ -595,3 +595,78 @@ if horace_v5:
             },
         }
     )
+
+# MiNNLO DY extension samples (UL16 NanoGen, pruned; PDFExt_2WVars) on EOS, for the generator-level
+# reference histograms of the theory corrections; m_ll > 50 GeV; xrootd access needs a grid proxy
+nanoGen_eos_path = (
+    "root://eoscms.cern.ch//eos/cms/store/cmst3/group/wmass/w-mass-13TeV/NanoGen"
+)
+dataDict_nanoGen.update(
+    {
+        "Zmumu_NanoGenPDFExt2WVars": {
+            "filepaths": [
+                f"{nanoGen_eos_path}/DYJetsToMuMu_H2ErratumFix_PDFExt_2WVars_TuneCP5_13TeV-powhegMiNNLO-pythia8-photos/RunIISummer20UL16wmLHENanoGENpruned-106X_mcRun2_asymptotic_v13-v1"
+            ],
+            "xsec": xsec_DYJetsToLL,
+            "group": "Zmumu",
+            "auxiliary": True,
+        },
+        "Zee_NanoGenPDFExt2WVars": {
+            "filepaths": [
+                f"{nanoGen_eos_path}/DYJetsToEE_H2ErratumFix_PDFExt_2WVars_TuneCP5_13TeV-powhegMiNNLO-pythia8-photos/RunIISummer20UL16wmLHENanoGENpruned-106X_mcRun2_asymptotic_v13-v1"
+            ],
+            "xsec": xsec_DYJetsToLL,
+            "group": "Zee",
+            "auxiliary": True,
+        },
+    }
+)
+
+# Combined MiNNLO DY samples per generator mass range, one sum-of-weights normalization per entry
+# (identical generator settings within a range; the electron and muon samples give the same pre-FSR
+# boson distributions), for the gen-level MiNNLO reference of the corrections by helicity. NanoAOD from
+# the local SubMIT copies, NanoGen from EOS. The 2-10 GeV sample has a generator cut Born pT > 10 GeV.
+from wremnants.utilities import common as _common
+
+_nanoaod_submit = "/scratch/submit/cms/wmass/NanoAOD"
+_eras_v9 = {
+    "2016PostVFP": "NanoV9MCPostVFP_TrackFitV722_NanoProdv6",
+    "2017": "NanoV9MC2017_TrackFitV722_NanoProdv3",
+    "2018": "NanoV9MC2018_TrackFitV722_NanoProdv3",
+}
+_minnlo_dy = "TuneCP5_13TeV-powhegMiNNLO-pythia8-photos"
+dataDict_nanoGen.update(
+    {
+        "Zll_MiNNLO": {
+            "filepaths": [
+                *dataDict_nanoGen["Zmumu_NanoGenPDFExt2WVars"]["filepaths"],
+                *dataDict_nanoGen["Zee_NanoGenPDFExt2WVars"]["filepaths"],
+                *[
+                    f"{_nanoaod_submit}/DYJetsToMuMu_H2ErratumFix_{s}{_minnlo_dy}/{tag}"
+                    for s in ("PDFExt_", "")
+                    for tag in _eras_v9.values()
+                ],
+            ],
+            "xsec": xsec_DYJetsToLL,
+            "group": "Zll",
+            "auxiliary": True,
+        },
+        "Zll10to50_MiNNLO": {
+            "filepaths": [
+                f"{_nanoaod_submit}/DYJetsToMuMu_M-10to50_H2ErratumFix_{_minnlo_dy}/{tag}"
+                for tag in _eras_v9.values()
+            ],
+            "xsec": _common.xsec_DYJetsToLLMass10to50,
+            "group": "Zll",
+            "auxiliary": True,
+        },
+        "Zll2to10_MiNNLO": {
+            "filepaths": [
+                f"{_nanoaod_submit}/DYJetsToMuMu_M-2to10_BornPt-10_largePtScales_H2ErratumFix_{_minnlo_dy}/{_eras_v9['2016PostVFP']}"
+            ],
+            "xsec": _common.xsec_DYJetsToMuMuMass2to10BornPt10,
+            "group": "Zll",
+            "auxiliary": True,
+        },
+    }
+)

@@ -115,6 +115,41 @@ parser.add_argument(
     help="Store the boson mass (preFSR and LHE) in fine bins vs. the LHE boson pT, with PDF "
     "variations, to check the stitching of Z samples split in mass",
 )
+parser.add_argument(
+    "--onlyNominalGen",
+    action="store_true",
+    help="Book only the nominal_gen histogram with the nominal weight (with --addHelicityAxis: the "
+    "helicity cross sections, e.g. the MiNNLO reference for the corrections by helicity); skip the "
+    "theory, EW, lepton and auxiliary histograms and the helicity-xsec output",
+)
+parser.add_argument(
+    "--massVgenEdges",
+    type=float,
+    nargs="+",
+    default=None,
+    help="Bin edges of massVgen in nominal_gen (overrides the default)",
+)
+parser.add_argument(
+    "--absYVgenEdges",
+    type=float,
+    nargs="+",
+    default=None,
+    help="Bin edges of absYVgen (yVgen with --signedY) in nominal_gen (overrides the default)",
+)
+parser.add_argument(
+    "--ptVgenEdges",
+    type=float,
+    nargs="+",
+    default=None,
+    help="Bin edges of ptVgen in nominal_gen (overrides the default)",
+)
+if not any(a.dest == "oneMCfileEveryN" for a in parser._actions):
+    parser.add_argument(
+        "--oneMCfileEveryN",
+        type=int,
+        default=None,
+        help="Use 1 MC file every N, e.g. for occupancy or binning studies",
+    )
 parser = parsing.set_parser_default(parser, "filterProcs", samples.vprocs)
 parser = parsing.set_parser_default(parser, "era", "13TeVGen")
 parser = parsing.set_parser_default(parser, "aggregateGroups", [])
@@ -136,6 +171,7 @@ datasets = getDatasets(
     nanoVersion="v9",
     base_path=args.dataPath,
     era=args.era,
+    oneMCfileEveryN=args.oneMCfileEveryN,
 )
 
 logger.info(f"Will process samples {[d.name for d in datasets]}")
@@ -182,6 +218,9 @@ axis_chargel_gen = hist.axis.Regular(
 # axis_massWgen = hist.axis.Variable([4.0, 13000.0], name="massVgen")
 axis_massWgen = hist.axis.Variable([0, 75, 80, 85, 120.0, 13000], name="massVgen")
 axis_massZgen = hist.axis.Variable([10, 60.0, 120.0, 13000], name="massVgen")
+if args.massVgenEdges:
+    axis_massWgen = hist.axis.Variable(args.massVgenEdges, name="massVgen")
+    axis_massZgen = hist.axis.Variable(args.massVgenEdges, name="massVgen")
 
 theory_corrs = [*args.theoryCorr, *args.ewTheoryCorr]
 procsWithTheoryCorr = [d.name for d in datasets if d.name in samples.vprocs]
@@ -287,7 +326,22 @@ def build_graph(df, dataset):
             underflow=False,
         )
 
-    axis_rapidity = axis_ygen if args.signedY else axis_absYVgen
+    if args.ptVgenEdges:
+        axis_ptVgen = hist.axis.Variable(
+            args.ptVgenEdges, name="ptVgen", underflow=False
+        )
+    if args.absYVgenEdges:
+        if args.signedY:
+            axis_ygen_custom = hist.axis.Variable(args.absYVgenEdges, name="y")
+        else:
+            axis_absYVgen = hist.axis.Variable(
+                args.absYVgenEdges, name="absYVgen", underflow=False
+            )
+
+    if args.signedY:
+        axis_rapidity = axis_ygen_custom if args.absYVgenEdges else axis_ygen
+    else:
+        axis_rapidity = axis_absYVgen
 
     weight_expr = "std::copysign(1.0, genWeight)"
 
@@ -418,6 +472,19 @@ def build_graph(df, dataset):
 
         nominal_axes += [axis_helicitygen]
         nominal_cols += ["helicity_idxs", "helicity_moments"]
+
+    if args.onlyNominalGen:
+        # only the nominal_gen histogram; the other column definitions above are lazy and are not
+        # evaluated (nor their branches read) without a booked result that uses them
+        results.append(
+            df.HistoBoost(
+                "nominal_gen",
+                nominal_axes,
+                [*nominal_cols, "nominal_weight"],
+                storage=hist.storage.Weight(),
+            )
+        )
+        return results, weightsum
 
     if args.stitchingHists and isZ:
         # across the generator mass boundaries of the DY samples (10 and 50 GeV); the LHE boson
@@ -1065,7 +1132,7 @@ write_analysis_output(
 
 # FIXME currently the addHelicityAxis functionality interferes with the prouduction
 # of these histograms, so skip them in that case
-if not args.addHelicityAxis and not args.skipHelicityXsecs:
+if not args.addHelicityAxis and not args.skipHelicityXsecs and not args.onlyNominalGen:
     logger.info("Writing out helicity cross sections")
 
     helicity_xsecs_out = {}
