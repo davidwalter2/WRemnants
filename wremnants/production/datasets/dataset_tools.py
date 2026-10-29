@@ -119,6 +119,9 @@ def buildFileListXrd(path, num_clients=16):
 
 def buildFileList(path):
     xrdprefix = "root://"
+    if path.lower().endswith(".root"):
+        # an explicit file (e.g. from a DAS file list), no directory listing
+        return [path]
     return (
         buildFileListXrd(path)
         if path.startswith(xrdprefix)

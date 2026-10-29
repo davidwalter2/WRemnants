@@ -670,3 +670,59 @@ dataDict_nanoGen.update(
         },
     }
 )
+
+# The same MiNNLO DY samples split per sample, to run the histmaker separately per sample (remote reads can
+# fail); the raw (--noScaleToData) outputs are combined afterwards with one normalization per generator mass
+# range. DAS files (not on SubMIT) are read through an xrootd redirector.
+import json as _json
+import os as _os
+
+_das_redirector = _os.environ.get("WREM_DAS_REDIRECTOR", "root://cmsxrootd.fnal.gov/")
+with open(
+    _os.path.join(_os.path.dirname(__file__), "filelists", "DY_MiNNLO_10to50_DAS.json")
+) as _f:
+    _das_10to50 = _json.load(_f)["samples"]
+
+
+def _das_files(sample):
+    return [
+        f"{_das_redirector}{lfn}"
+        for part in _das_10to50[sample].values()
+        for lfn in part
+    ]
+
+
+dataDict_nanoGen.update(
+    {
+        "ZmumuNanoAOD_MiNNLO": {
+            "filepaths": dataDict_nanoGen["Zll_MiNNLO"]["filepaths"][2:],
+            "xsec": xsec_DYJetsToLL,
+            "group": "Zmumu",
+            "auxiliary": True,
+        },
+        "Zmumu10to50local_MiNNLO": {
+            "filepaths": dataDict_nanoGen["Zll10to50_MiNNLO"]["filepaths"],
+            "xsec": _common.xsec_DYJetsToLLMass10to50,
+            "group": "Zmumu",
+            "auxiliary": True,
+        },
+        "Zmumu10to50DAS_MiNNLO": {
+            "filepaths": _das_files("Zmumu10to50DAS"),
+            "xsec": _common.xsec_DYJetsToLLMass10to50,
+            "group": "Zmumu",
+            "auxiliary": True,
+        },
+        "Zee10to50DAS_MiNNLO": {
+            "filepaths": _das_files("Zee10to50DAS"),
+            "xsec": _common.xsec_DYJetsToLLMass10to50,
+            "group": "Zee",
+            "auxiliary": True,
+        },
+        "Zmumu2to10_MiNNLO": {
+            "filepaths": dataDict_nanoGen["Zll2to10_MiNNLO"]["filepaths"],
+            "xsec": _common.xsec_DYJetsToMuMuMass2to10BornPt10,
+            "group": "Zmumu",
+            "auxiliary": True,
+        },
+    }
+)

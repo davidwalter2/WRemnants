@@ -143,6 +143,15 @@ parser.add_argument(
     default=None,
     help="Bin edges of ptVgen in nominal_gen (overrides the default)",
 )
+parser.add_argument(
+    "--fileSplit",
+    type=int,
+    nargs=2,
+    default=None,
+    metavar=("N", "K"),
+    help="Process only the K-th of N interleaved file chunks of each dataset (files i with i %% N == K), "
+    "e.g. to run remote samples in independent jobs",
+)
 if not any(a.dest == "oneMCfileEveryN" for a in parser._actions):
     parser.add_argument(
         "--oneMCfileEveryN",
@@ -173,6 +182,16 @@ datasets = getDatasets(
     era=args.era,
     oneMCfileEveryN=args.oneMCfileEveryN,
 )
+if args.fileSplit is not None:
+    nsplit, ksplit = args.fileSplit
+    if not 0 <= ksplit < nsplit:
+        raise ValueError(f"--fileSplit needs 0 <= K < N, got N={nsplit} K={ksplit}")
+    for d in datasets:
+        d.filepaths = d.filepaths[ksplit::nsplit]
+        logger.info(
+            f"{d.name}: file chunk {ksplit} of {nsplit}, {len(d.filepaths)} files"
+        )
+    datasets = [d for d in datasets if len(d.filepaths)]
 
 logger.info(f"Will process samples {[d.name for d in datasets]}")
 
