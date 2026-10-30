@@ -213,7 +213,7 @@ def define_prefsr_vars(df):
         "wrem::prefsrLeptons(GenPart_status, GenPart_statusFlags, GenPart_pdgId, GenPart_genPartIdxMother)",
     )
     # NanoAOD and NanoGen store GenPart_mass = 0 for leptons. For taus this biases the pre-FSR boson mass by
-    # about -120 MeV (median) and smears its rapidity, so the tau mass is restored; for electrons and muons the
+    # about -120 MeV (Z, median) and smears its rapidity, so the tau mass is restored; for electrons and muons the
     # effect on the boson is below 1 MeV and the stored mass is kept.
     for name, idx in [("genl", 0), ("genlanti", 1)]:
         df = df.Define(
