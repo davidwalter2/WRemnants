@@ -203,3 +203,24 @@ m > 50 GeV (16400 bins; no failing group is left in any case):
 | 2016 tautau, 1000 | 5308 (32.4%) | 30.8%, up to 12 bins | 49% | 886 |
 
 The group maps for nmin = 100 are in `production/minnlo_dy_helicity_ref_binB_2016PostVFP_{mumu,tautau}_groups.npz`.
+
+## Pre-FSR lepton masses (PR #750)
+
+NanoAOD stores `GenPart_mass = 0` for leptons, but the generator leptons are massive at every stage.
+
+- **LHE:** POWHEG computes the matrix element with massless leptons and writes them massive, keeping the boson
+  momentum: `LHEPart_mass` is 1.777 GeV for the taus and 0.1057 GeV for the muons (stored with a 13-bit mantissa).
+- **MiniAOD** (`miniaod_lepton_mass.py`, 654 tautau and 701 mumu events of the 2016 postVFP samples): the PHOTOS
+  pre-FSR copies (status 746), i.e. the pre-FSR leptons of the analysis, have 1.777000 GeV (498 of 498 taus) and
+  0.105700 GeV (812 of 812 muons). Pythia keeps the generator's masses (decayed taus: 1308 at 1.777, 7 at 1.77682).
+- **Pre-FSR mass against the LHE boson** (`prefsr_mass_vs_lhe.py`, the pre-FSR definition of PR #750, two files per
+  sample): Pythia's intrinsic kT and ISR recoil boost the boson. That changes the Collins-Soper angles (A1, A3: the
+  pythiakt uncertainty) but not the boson mass, so the pre-FSR dilepton mass has to reproduce the LHE Z mass:
+
+| sample | events | PDG masses - LHE Z mass: median; 1-99% | massless - LHE Z mass: median; 16-84%; mean |
+|---|---|---|---|
+| Z -> tautau | 201432 | -0.04 MeV; -2.0 to +1.9 MeV | -89 MeV; -194 to -71 MeV; -180 MeV |
+| Z -> mumu | 179456 | -0.01 MeV; -1.9 to +1.9 MeV | -0.5 MeV; -1.9 to +0.9 MeV; -0.6 MeV |
+
+The +-2 MeV spread with the PDG masses is the storage precision of the LHE mass. The tau mass used (PDG, 1.77682 GeV)
+differs from the generator's 1.777 GeV by 0.18 MeV, which moves the boson mass by about 0.01 MeV.
