@@ -1,0 +1,122 @@
+# MiNNLO Z reference: NanoGen vs NanoAOD production settings
+
+Question: why does the m > 50 GeV NanoGen sample (`DYJetsTo{MuMu,EE}_H2ErratumFix_PDFExt_2WVars`, UL16
+wmLHENanoGENpruned) differ from the NanoAOD samples (`DYJetsToMuMu_H2ErratumFix[_PDFExt]`, UL16/17/18, custom
+NanoV9) by 0.1-0.3% in the pre-FSR boson pT shape, with the same central PDF?
+
+## Production settings
+
+Sources: the McM requests (public REST API), the `ParameterSets` tree of the files (all tracked generator
+parameters, decoded), and the gridpacks on cvmfs.
+
+| | NanoAOD (6 datasets) | NanoGen (mumu, ee) |
+|---|---|---|
+| root request (2016 PDFExt) | SMP-RunIISummer20UL16wmLHEGEN-00645, CMSSW_10_6_35 | SMP-RunIISummer20UL16wmLHENanoGENpruned-00029, CMSSW_10_6_32_patch1 |
+| gridpack dir | `13TeV/powheg/Vj_MiNNLO/` | `13TeV/powheg/Vj_MiNNLO_Keep_only_QCD_sin_square_thetaw/` |
+| gridpack | `...ZJToMuMu-suggested-nnpdf31-ncalls-doublefsr-q139-powheg-MiNNLO31-svn3900-ew-rwl6-j200-st2fix-ana-hoppetweights-ymax20[-pdf3].tgz` | `...ZJTo{MuMu,EE}-suggested-nnpdf31-ncalls-doublefsr-q139-finerGrid_v3-powheg-MiNNLO31-svn3900-ew-rwl6-j200-st2fix-ana-hoppetweights-ymax20-pdf3-adds2wvars.tgz` |
+| `pwhg_main` | one build for nominal and PDFExt (md5 83f9b8b9), integration grids identical | different build (md5 e77bf1c8), built from `powhegboxV2_rev3987_date20220622` |
+| grid integration per job (200 jobs) | ncall1 = ncall2 = 2e5, itmx1 = itmx2 = 1 | ncall1 = ncall2 = 5e5, itmx1 = itmx2 = 5 |
+| upper-bound setup (stage 3) | nubound 2e5, a single job | nubound 1e6, 200 jobs |
+| stage-3 counters | 839 upper-bound failures, 388081 NaN exceptions | 51550 upper-bound failures in 8.2e8 vetoed calls, no NaN exception |
+| stage-2 cross section | 2001.9 +- 6.4 pb, negative fraction 7.88% | 2012.4 +- 4.9 pb, negative fraction 7.72% |
+| event weight w0 | 2374.19 | 2374.66 |
+| LHE weights | scale, many PDF sets, mass, width, Q0, largeptscales | scale, 2 PDF members, 11 sin2thetaW, CKM |
+
+Identical in both: all MiNNLO physics inputs (LHA 306000, Q0 1.390985, modlog_p 6, largeptscales 0, doublefsr 1,
+bornktmin 0.26, foldings 5/2/2, min_Z_mass 50, withdamp 1, ubexcess_correct 1, sudscalevar, profiledscales), the
+Pythia8 tracked settings (CP5, PS weights, pTmaxMatch 1/1, primordialKThard 2.225001, hardKTOnlyLHE, dipoleRecoil 1,
+QED shower off for leptons), the PHOTOS fragment settings, and the generator libraries (Pythia 8.240, Photos++ 3.61,
+LHAPDF 6.2.3). The keyword set compiled into the two binaries is the same; the NanoAOD build additionally contains
+an analysis routine. The only explicit card differences besides the integration statistics are reweighting
+bookkeeping (`storeinfo_rwgt`, `rwl_group_events`, `lhapdf6maxsets`) and `withnegweights 1`, which matches the
+default (both samples have 7.5-7.7% negative weights).
+
+Workflow: the NanoGen step prunes GenPart (`pruneGenParticlesNano`) and stores full precision
+(`setGenFullPrecision`); the custom NanoV9 keeps the pre-FSR (PHOTOS status 746 / hard-process) leptons at full
+float precision too. Both store lepton mass 0, so the pre-FSR boson is computed identically.
+
+## Mechanism
+
+POWHEG with `ubexcess_correct 1` gives events where the B-tilde (or remnant) integrand f exceeds the
+upper-bounding envelope a weight |w| = r w0 with r = f / f_bound > 1 (`integrator.f`, POWHEG-BOX-V2 r3987). The
+coarser integration of the NanoAOD gridpack violates the envelope about five times more often than the NanoGen one,
+mostly at low pT. WRemnants uses `copysign(1, genWeight)` in every histmaker and so drops r - 1, which leaves a
+gridpack-dependent shape bias in the sign-weighted spectra. Violations of the radiation envelope are only counted
+(`gen_radiation.f`), not compensated; the NanoAOD single-job radiation bounds lie below the values of all 200
+NanoGen jobs for many flavour channels, so the gridpacks can also differ in ways no weight undoes.
+
+## Diagnostic
+
+`weight_diag.py` fills the LHE-level and pre-FSR (m, |Y|, pT) spectra with sign weights and with true weights
+(genWeight / w0; numerically pathological events with |r| > 1000 removed). `plot_weight_diag.py` makes the plots and
+`summary.json`. Statistics: full NanoAOD, one NanoGen file in five per flavour.
+
+| sample | events | events above the envelope | weight dropped by sign weights | events with r > 1000 |
+|---|---|---|---|---|
+| NanoAOD mumu | 9.73e8 | 0.304% | 0.254% | 115 (r up to 3e17) |
+| NanoGen mumu (1/5) | 9.92e8 | 0.066% | 0.040% | 559 |
+| NanoGen ee (1/5) | 9.49e8 | 0.066% | 0.040% | 544 |
+
+Within NanoAOD, true/sign - 1 of the pre-FSR pT shape (60 < m < 120, |Y| < 2.5) runs from +0.05% at 2-8 GeV to
+-0.25% above 40 GeV; within NanoGen from -0.01% to -0.04%.
+
+| NanoGen / NanoAOD, chi2/ndf | sign weights | true weights |
+|---|---|---|
+| pre-FSR pT | 287/41 | 86/41 |
+| LHE pT | 365/41 | 117/41 |
+| pre-FSR pT-integrated mass (excluding 40-50 GeV) | 64/25 | 66/25 |
+| LHE mass (excluding 40-50 GeV) | 53/25 | 55/25 |
+| pre-FSR \|Y\| | 63/16 | 68/16 |
+
+The dropped weights explain the -0.1 to -0.3% high-pT deficit. With true weights a generator-level difference of
+about 0.1% remains, visible already at LHE level: LHE pT below 1 GeV (+0.2-0.3%), |Y| above 3 (-0.05 to -0.1%) and
+a weaker mass-shape tension. Weights cannot remove it; it is consistent with the uncompensated radiation-envelope
+violations. The 40-50 GeV pre-FSR bin holds 4e-6 of the m > 50 mumu events (both productions) and almost none of the
+ee events; it is a muon/electron difference, not a production difference.
+
+Conclusion: the reference for the analysis samples is built from the NanoAOD samples, which share the gridpack and
+the weight definition with the analysis (`combine.py`, m > 50 group NanoAOD only). New NanoGen events would have to
+be generated with the NanoAOD gridpacks to be usable.
+
+## Z -> tautau samples
+
+`DYJetsToTauTau_M-50_AtLeastOneEorMuDecay_H2ErratumFix[_PDF]` (PDF: 2016PostVFP, 2017, 2018; nominal:
+2016PostVFP), 1.169e9 events.
+
+- Gridpack `Vj_MiNNLO/...ZJToTauTau-...-ymax20[-pdf3].tgz`: the mumu gridpack with only `vdecaymode 3` changed. The
+  binary, integration grids, upper bounds and stage-2 cross section are identical. The Zj code uses massless leptons
+  in the matrix element and phase space; the tau mass (`lhfm/taumass`, default 1.777) is set by reshuffling the
+  LHE momenta at fixed boson momentum and fixed directions in the boson rest frame.
+- Decay filter: `BiasedTauDecayer` (CMSSW_10_6_35) redecays the tau pair, with spin correlations, until one tau
+  decays to e or mu. It neither rejects nor reweights events, so the boson kinematics are unaffected.
+- Fragment typo: in all four datasets `'TimeShower:QEDshowerByOther = off'` lacks its comma, so Python joins it with
+  `'TimeShower:QEDshowerByL = off'` (McM SMP-RunIISummer20UL16wmLHEGEN-00647, and the decoded parameter sets). This
+  leaves `QEDshowerByL` at the Pythia default (on). The GenPart record nevertheless shows no tau -> tau gamma shower
+  radiation: in events without PHOTOS photons the taus from the Z decay keep their momentum until they decay, and
+  the photons attached to taus come from the decays. Any such radiation would act after the pre-FSR copy anyway.
+- Weights: w0 = 2374.19, 0.304% of events above the envelope, 0.255% of the weight dropped by sign weights;
+  identical to mumu.
+- Mass: NanoAOD (and NanoGen) store `GenPart_mass = 0` for leptons, and `define_prefsr_vars` built the pre-FSR boson
+  from (pt, eta, phi, GenPart_mass). For taus this biases the boson mass with respect to the generator Z by
+  -119 MeV (median; mean -179 MeV, 1% of events below -1.5 GeV) and smears its rapidity (rms 8e-3). The tau mass is
+  now restored in `define_prefsr_vars`, after which the pair reproduces the generator Z as well as for mumu (mean
+  mass difference -0.9 MeV, rapidity rms 6e-4; the spread comes from the 0.25 GeV rounding of the stored Z mass).
+  Electrons and muons keep the stored mass (effect below 1 MeV).
+
+tautau / mumu, sign weights (`combine.py --withTauTau`, `plot_tautau_vs_mumu.py`):
+
+| chi2/ndf | pre-FSR, tau mass restored | pre-FSR, stored mass | LHE |
+|---|---|---|---|
+| mass, m > 50, \|Y\| < 2.5 | 37/25 | 1.1e6/25 | 28/25 |
+| \|Y\|, 60 < m < 120 | 13/16 | 976/16 | 11/16 |
+| pT, 60 < m < 120, \|Y\| < 2.5 | 47/41 | 327/41 | 30/41 |
+
+A0-A7 versus pT (60 < m < 120, |Y| < 2.5): chi2 38, 52, 39, 63, 28, 48, 52, 44 for 41 bins each (sum 364/328).
+Inclusive 60 < m < 120: sigma_UL 1927.362 vs 1927.338 pb (+-0.004%), A0 0.12997 vs 0.13009 (+-0.00012),
+A4 0.04817 vs 0.04821 (+-0.0001).
+
+With the tau mass restored the tautau samples are statistically equivalent to mumu and are added to the m > 50
+reference: `minnlo_dy_helicity_ref_binB_NanoAOD_mumutautau.hdf5` (2.14e9 events at m > 50);
+`minnlo_dy_helicity_ref_binB_NanoAOD.hdf5` is mumu only. One corrupt file is skipped
+(`.../DYJetsToTauTau_..._PDF_.../NanoV9MC2018_TrackFitV722_NanoProdv3/260322_021958/0002/NanoV9MC2018_2560.root`,
+basket index beyond the end of the file, 93958 events).

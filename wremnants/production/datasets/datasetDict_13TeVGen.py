@@ -724,5 +724,21 @@ dataDict_nanoGen.update(
             "group": "Zmumu",
             "auxiliary": True,
         },
+        # Z -> tautau with the mumu gridpack (vdecaymode 3 only; massless leptons in the matrix element, tau mass by
+        # LHE reshuffling at fixed boson momentum). BiasedTauDecayer redecays until one tau decays to e or mu, without
+        # rejecting or reweighting events, so the boson-level cross section is that of the mumu sample.
+        "ZtautauNanoAOD_MiNNLO": {
+            "filepaths": [
+                f"{_nanoaod_submit}/DYJetsToTauTau_M-50_AtLeastOneEorMuDecay_H2ErratumFix_{s}{_minnlo_dy}/{tag}"
+                for s, tags in (
+                    ("PDF_", _eras_v9.values()),
+                    ("", [_eras_v9["2016PostVFP"]]),
+                )
+                for tag in tags
+            ],
+            "xsec": xsec_DYJetsToLL,
+            "group": "Ztautau",
+            "auxiliary": True,
+        },
     }
 )

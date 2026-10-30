@@ -152,6 +152,14 @@ parser.add_argument(
     help="Process only the K-th of N interleaved file chunks of each dataset (files i with i %% N == K), "
     "e.g. to run remote samples in independent jobs",
 )
+parser.add_argument(
+    "--excludeFiles",
+    type=str,
+    nargs="+",
+    default=[],
+    help="Input files to skip (e.g. corrupt files), removed after --fileSplit so that the other chunks keep "
+    "their file assignment",
+)
 if not any(a.dest == "oneMCfileEveryN" for a in parser._actions):
     parser.add_argument(
         "--oneMCfileEveryN",
@@ -192,6 +200,14 @@ if args.fileSplit is not None:
             f"{d.name}: file chunk {ksplit} of {nsplit}, {len(d.filepaths)} files"
         )
     datasets = [d for d in datasets if len(d.filepaths)]
+if args.excludeFiles:
+    for d in datasets:
+        n = len(d.filepaths)
+        d.filepaths = [f for f in d.filepaths if f not in args.excludeFiles]
+        if len(d.filepaths) != n:
+            logger.warning(
+                f"{d.name}: skipping {n - len(d.filepaths)} excluded file(s)"
+            )
 
 logger.info(f"Will process samples {[d.name for d in datasets]}")
 
