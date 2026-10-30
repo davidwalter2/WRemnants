@@ -183,3 +183,23 @@ The ill-defined bins sit at |Y| > 3.5 (three quarters of them, at all pT), at pT
 pT bins, and, for tautau, at 10-50 GeV above 100 GeV in pT, where the private sample has 20 M events. The analysis-
 region cases of tautau are in the first pT bin (0-0.5 GeV) at 106-120 GeV. These bins need a fallback when the
 correction is built (no correction, or merged bins).
+
+## Bin merging
+
+The private 10-50 GeV tautau sample is dropped (not used in the analysis for now): the 2016 tautau reference covers
+m > 50 GeV only.
+
+`merge_bins.py` groups bins where the correction by helicity would be ill-defined, keeping the rectangular grid: the
+correction is to be computed on the groups (MiNNLO and SCETlib summed over the same groups) and assigned to every bin
+of a group. A group passes if sigma_UL > 0, N_eff >= nmin and the angular bracket stays >= 0.1 at all angles. Bins
+are merged only where needed, first along pT, then along mass; |Y| and charge bins are never merged. Results for
+m > 50 GeV (16400 bins; no failing group is left in any case):
+
+| reference, nmin | merged bins | at \|Y\| < 2.5 | at \|Y\| 3.5-5 | in 60<m<120, \|Y\|<2.5, pT<100 (8640 bins) |
+|---|---|---|---|---|
+| 2016 mumu, 100 | 1062 (6.5%) | 2.7%, groups of up to 3 bins | 28%, largest group 134 bins | 0 |
+| 2016 tautau, 100 | 1410 (8.6%) | 4.7%, up to 4 bins | 30%, largest 166 bins | 28 |
+| 2016 mumu, 1000 | 3402 (20.7%) | 18.4%, up to 9 bins | 40% | 378 |
+| 2016 tautau, 1000 | 5308 (32.4%) | 30.8%, up to 12 bins | 49% | 886 |
+
+The group maps for nmin = 100 are in `production/minnlo_dy_helicity_ref_binB_2016PostVFP_{mumu,tautau}_groups.npz`.

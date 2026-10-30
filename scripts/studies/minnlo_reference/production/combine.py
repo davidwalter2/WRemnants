@@ -56,10 +56,8 @@ SETS_2016 = {
         "m10to50": ["Zmumu10to50_2016PostVFP_MiNNLO"],
         "m2to10": ["Zmumu2to10_MiNNLO"],
     },
-    "2016tautau": {
-        "m50": ["Ztautau2016PostVFP_MiNNLO"],
-        "m10to50": ["Ztautau10to50_2016PostVFP_MiNNLO"],
-    },
+    # the private 10-50 GeV tautau sample (Ztautau10to50_2016PostVFP_MiNNLO) is not used in the analysis for now
+    "2016tautau": {"m50": ["Ztautau2016PostVFP_MiNNLO"]},
 }
 GROUPS = {
     "m50": ["ZmumuNanoAOD_MiNNLO"],
