@@ -5,7 +5,7 @@
 set -u
 TOP=/work/submit/david_w/minnlo_ref_hists
 source $TOP/binningB_edges.sh
-export CPUS=320-383
+export CPUS=${CPUS:-320-383}
 # corrupt input file (basket index beyond EOF; 93958 events), skipped
 EXCLUDE="/scratch/submit/cms/wmass/NanoAOD/DYJetsToTauTau_M-50_AtLeastOneEorMuDecay_H2ErratumFix_PDF_TuneCP5_13TeV-powhegMiNNLO-pythia8-photos/NanoV9MC2018_TrackFitV722_NanoProdv3/260322_021958/0002/NanoV9MC2018_2560.root"
 COMMON="--excludeFiles $EXCLUDE --pdfs --addHelicityAxis --onlyNominalGen --noScaleToData -j 16 --massVgenEdges $MASS --absYVgenEdges $ABSY --ptVgenEdges $PT"

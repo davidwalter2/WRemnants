@@ -96,27 +96,33 @@ be generated with the NanoAOD gridpacks to be usable.
   the photons attached to taus come from the decays. Any such radiation would act after the pre-FSR copy anyway.
 - Weights: w0 = 2374.19, 0.304% of events above the envelope, 0.255% of the weight dropped by sign weights;
   identical to mumu.
-- Mass: NanoAOD (and NanoGen) store `GenPart_mass = 0` for leptons, and `define_prefsr_vars` built the pre-FSR boson
-  from (pt, eta, phi, GenPart_mass). For taus this biases the boson mass with respect to the generator Z by
-  -119 MeV (median; mean -179 MeV, 1% of events below -1.5 GeV) and smears its rapidity (rms 8e-3). The tau mass is
-  now restored in `define_prefsr_vars`, after which the pair reproduces the generator Z as well as for mumu (mean
-  mass difference -0.9 MeV, rapidity rms 6e-4; the spread comes from the 0.25 GeV rounding of the stored Z mass).
-  Electrons and muons keep the stored mass (effect below 1 MeV).
+- Mass: NanoAOD (and NanoGen) do not store the mass of leptons (`GenPart_mass = 0`, to be taken from the PDG),
+  while pt, eta and phi are those of the massive lepton; `define_prefsr_vars` built the pre-FSR boson from
+  (pt, eta, phi, GenPart_mass). For taus this biases the boson mass with respect to the generator Z by -117 MeV
+  (median; mean -177 MeV, 1% of events below -1.5 GeV) and smears its rapidity (rms 8e-3); for muons the mass is low
+  by 0.6 MeV on average, for electrons by 15 eV. `define_prefsr_vars` now uses the PDG masses of all SM leptons
+  (`wrem::get_pdgid_mass`, as for the post-FSR leptons; WMass/WRemnants#750), after which the pair reproduces the
+  generator boson for every flavour (mean mass difference within 0.05 MeV; the spread comes from the 0.25 GeV
+  rounding of the stored boson mass).
 
-tautau / mumu, sign weights (`combine.py --withTauTau`, `plot_tautau_vs_mumu.py`):
+tautau / mumu, sign weights. PDG masses: the reference production (`combine.py --withTauTau`,
+`plot_tautau_vs_mumu.py`); stored mass and LHE: the weight diagnostic.
 
-| chi2/ndf | pre-FSR, tau mass restored | pre-FSR, stored mass | LHE |
+| chi2/ndf | pre-FSR, PDG lepton masses | pre-FSR, stored mass (0) | LHE |
 |---|---|---|---|
-| mass, m > 50, \|Y\| < 2.5 | 37/25 | 1.1e6/25 | 28/25 |
+| mass, m > 50, \|Y\| < 2.5 | 29/25 | 1.1e6/25 | 28/25 |
 | \|Y\|, 60 < m < 120 | 13/16 | 976/16 | 11/16 |
-| pT, 60 < m < 120, \|Y\| < 2.5 | 47/41 | 327/41 | 30/41 |
+| pT, 60 < m < 120, \|Y\| < 2.5 | 46/41 | 327/41 | 30/41 |
 
-A0-A7 versus pT (60 < m < 120, |Y| < 2.5): chi2 38, 52, 39, 63, 28, 48, 52, 44 for 41 bins each (sum 364/328).
-Inclusive 60 < m < 120: sigma_UL 1927.362 vs 1927.338 pb (+-0.004%), A0 0.12997 vs 0.13009 (+-0.00012),
-A4 0.04817 vs 0.04821 (+-0.0001).
+A0-A7 versus pT (60 < m < 120, |Y| < 2.5): chi2 37, 52, 39, 63, 28, 48, 52, 44 for 41 bins each (sum 364/328).
+Inclusive 60 < m < 120: sigma_UL 1927.362 vs 1927.342 pb (+-0.004%), A0 0.12997 vs 0.13008 (+-0.00012),
+A4 0.04817 vs 0.04820 (+-0.0001). With the tau mass but the stored muon mass, the mass chi2 was 37/25: the 0.6 MeV of
+the muon mass is visible at this statistics. In the mumu reference itself the muon mass changes the mass bins next to
+the peak by -0.03% below and +0.03% above it, the pT and |Y| projections by less than 0.004%.
 
-With the tau mass restored the tautau samples are statistically equivalent to mumu and are added to the m > 50
+With the PDG masses the tautau samples are statistically equivalent to mumu and are added to the m > 50
 reference: `minnlo_dy_helicity_ref_binB_NanoAOD_mumutautau.hdf5` (2.14e9 events at m > 50);
-`minnlo_dy_helicity_ref_binB_NanoAOD.hdf5` is mumu only. One corrupt file is skipped
+`minnlo_dy_helicity_ref_binB_NanoAOD.hdf5` is mumu only. Both are made with the PDG lepton masses (outputs with the
+stored masses in `production/_storedLeptonMass_261030/`). One corrupt file is skipped
 (`.../DYJetsToTauTau_..._PDF_.../NanoV9MC2018_TrackFitV722_NanoProdv3/260322_021958/0002/NanoV9MC2018_2560.root`,
 basket index beyond the end of the file, 93958 events).
