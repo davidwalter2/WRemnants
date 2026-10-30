@@ -2,7 +2,9 @@
 reference histogram for make_theory_corr.py.
 
 The m > 50 GeV range uses the NanoAOD samples only (by default mumu; Z -> tautau with --withTauTau): they are
-produced with the same gridpack as the analysis samples. The NanoGen PDFExt_2WVars samples come from a separately
+produced with the same gridpack as the analysis samples. All default inputs are the local custom NanoAOD, which stores
+the GenPart kinematics at full precision; the DAS samples (official NanoAOD, 8-bit mantissa) are only added with
+--withDAS10to50 / --withEE10to50, for studies. The NanoGen PDFExt_2WVars samples come from a separately
 integrated gridpack whose sign-weighted spectra differ by 0.1-0.3% (upper-bound excess weights dropped by the sign
 weights, plus residual generator-level differences); --withNanoGen adds them for studies only.
 
@@ -45,7 +47,7 @@ EXPECTED_EVENTS = {
 NANOGEN_M50 = ["Zmumu_NanoGenPDFExt2WVars", "Zee_NanoGenPDFExt2WVars"]
 GROUPS = {
     "m50": ["ZmumuNanoAOD_MiNNLO"],
-    "m10to50": ["Zmumu10to50local_MiNNLO", "Zmumu10to50DAS_MiNNLO"],
+    "m10to50": ["Zmumu10to50local_MiNNLO"],
     "m2to10": ["Zmumu2to10_MiNNLO"],
 }
 
@@ -88,31 +90,44 @@ def norm(s):
     return s["hist"] * (s["xsec"] / s["weight_sum"])
 
 
-CONSISTENCY_PROJ = {
-    "UL pT spectrum 60<m<120 |Y|<2.5": {
-        "massVgen": slice(hist.loc(60), hist.loc(120), sum),
-        "absYVgen": slice(None, hist.loc(2.5), sum),
-        "chargeVgen": sum,
-    },
-    "UL |Y| spectrum 60<m<120 pT<60": {
-        "massVgen": slice(hist.loc(60), hist.loc(120), sum),
-        "ptVgen": slice(None, hist.loc(60), sum),
-        "chargeVgen": sum,
-    },
-    "UL mass spectrum m>50 |Y|<2.5": {
-        "massVgen": slice(hist.loc(50), None),
-        "absYVgen": slice(None, hist.loc(2.5), sum),
-        "ptVgen": sum,
-        "chargeVgen": sum,
-    },
+# consistency windows per generator mass group: (lo, hi) of the pT, |Y| and A_i comparisons, (lo, hi) of the mass
+# spectrum (None: no upper limit)
+CONSISTENCY_WINDOWS = {
+    "m50": ((60, 120), (50, None)),
+    "m10to50": ((10, 50), (10, 50)),
+    "m2to10": ((2, 10), (2, 10)),
 }
 
 
-def consistency(samples, names):
-    """chi2 between the normalized samples: UL pT, |Y| and mass spectra, and inclusive A_i (60 < m < 120)"""
+def consistency_projections(window, mrange):
+    lo, hi = window
+    mlo, mhi = mrange
+    mwin = slice(hist.loc(lo), hist.loc(hi), sum)
+    return {
+        f"UL pT spectrum {lo}<m<{hi} |Y|<2.5": {
+            "massVgen": mwin,
+            "absYVgen": slice(None, hist.loc(2.5), sum),
+            "chargeVgen": sum,
+        },
+        f"UL |Y| spectrum {lo}<m<{hi} pT<60": {
+            "massVgen": mwin,
+            "ptVgen": slice(None, hist.loc(60), sum),
+            "chargeVgen": sum,
+        },
+        f"UL mass spectrum {mlo}<m<{mhi or 'inf'} |Y|<2.5": {
+            "massVgen": slice(hist.loc(mlo), hist.loc(mhi) if mhi else None),
+            "absYVgen": slice(None, hist.loc(2.5), sum),
+            "ptVgen": sum,
+            "chargeVgen": sum,
+        },
+    }
+
+
+def consistency(samples, names, window=(60, 120), mrange=(50, None)):
+    """chi2 between the normalized samples: UL pT, |Y| and mass spectra, and inclusive A_i in the mass window"""
     out = {}
     hs = {n: norm(samples[n]) for n in names}
-    for label, sel in CONSISTENCY_PROJ.items():
+    for label, sel in consistency_projections(window, mrange).items():
         proj = {n: h[sel] for n, h in hs.items()}  # projected axis x helicity
         for i, a in enumerate(names):
             for b in names[i + 1 :]:
@@ -122,10 +137,11 @@ def consistency(samples, names):
                 chi2 = float(np.sum((va[ok] - vb[ok]) ** 2 / (ea[ok] + eb[ok])))
                 out[f"{a} vs {b}: {label}"] = dict(chi2=chi2, ndf=int(ok.sum()))
     incl = {}
+    lo, hi = window
     for n, h in hs.items():
         t = h[
             {
-                "massVgen": slice(hist.loc(60), hist.loc(120), sum),
+                "massVgen": slice(hist.loc(lo), hist.loc(hi), sum),
                 "absYVgen": sum,
                 "ptVgen": sum,
                 "chargeVgen": sum,
@@ -140,17 +156,24 @@ def consistency(samples, names):
                 float(x) for x in np.sqrt(e[1:] + (v[1:] / v[0]) ** 2 * e[0]) / v[0]
             ],
         )
-    out["inclusive 60<m<120"] = incl
+    out[f"inclusive {lo}<m<{hi}"] = incl
     return out
 
 
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--out", required=True)
+    # The DAS samples are official NanoAOD, which stores GenPart pt, eta and phi with an 8-bit mantissa; the local
+    # custom NanoAOD has full precision. Their pre-FSR boson is therefore smeared, and they are for studies only.
+    p.add_argument(
+        "--withDAS10to50",
+        action="store_true",
+        help="include the mumu 10-50 GeV DAS samples (studies only)",
+    )
     p.add_argument(
         "--withEE10to50",
         action="store_true",
-        help="include the ee 10-50 GeV DAS samples",
+        help="include the ee 10-50 GeV DAS samples (studies only)",
     )
     p.add_argument(
         "--withTauTau",
@@ -166,6 +189,8 @@ def main():
     groups = {k: list(v) for k, v in GROUPS.items()}
     if a.withEE10to50:
         groups["m10to50"].append("Zee10to50DAS_MiNNLO")
+    if a.withDAS10to50:
+        groups["m10to50"].append("Zmumu10to50DAS_MiNNLO")
     if a.withTauTau:
         groups["m50"].append("ZtautauNanoAOD_MiNNLO")
     if a.withNanoGen:
@@ -214,7 +239,11 @@ def main():
         H = H + d["hist"] * (
             (d["xsec"] / d["weight_sum"]) * (ref["weight_sum"] / ref["xsec"])
         )
-    report["consistency_m50"] = consistency(samples, groups["m50"])
+    report["consistency"] = {
+        name: consistency(samples, members, *CONSISTENCY_WINDOWS[name])
+        for name, members in groups.items()
+        if len(members) > 1
+    }
     entry = dict(
         dataset=dict(
             name="Zmumu_13TeVGen",
@@ -234,15 +263,17 @@ def main():
         )
     json.dump(report, open(os.path.splitext(a.out)[0] + "_report.json", "w"), indent=1)
     print(json.dumps(report["samples"], indent=1))
-    for k, v in report["consistency_m50"].items():
-        if k.startswith("inclusive"):
-            for n, x in v.items():
-                print(
-                    f"{n}: sigma_UL(60-120) = {x['sigma_UL_pb']:.3f} pb +- {100*x['rel_err']:.3f}%, "
-                    f"A0 {x['A'][0]:.5f}+-{x['A_err'][0]:.5f}, A4 {x['A'][4]:.5f}+-{x['A_err'][4]:.5f}"
-                )
-        else:
-            print(f"{k}: chi2/ndf = {v['chi2']:.1f}/{v['ndf']}")
+    for group, res in report["consistency"].items():
+        for k, v in res.items():
+            if k.startswith("inclusive"):
+                for n, x in v.items():
+                    print(
+                        f"[{group}] {n}: sigma_UL({k.split()[1]}) = {x['sigma_UL_pb']:.3f} pb +- "
+                        f"{100*x['rel_err']:.3f}%, A0 {x['A'][0]:.5f}+-{x['A_err'][0]:.5f}, "
+                        f"A4 {x['A'][4]:.5f}+-{x['A_err'][4]:.5f}"
+                    )
+            else:
+                print(f"[{group}] {k}: chi2/ndf = {v['chi2']:.1f}/{v['ndf']}")
     print("wrote", a.out)
 
 

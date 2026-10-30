@@ -126,3 +126,31 @@ reference: `minnlo_dy_helicity_ref_binB_NanoAOD_mumutautau.hdf5` (2.14e9 events 
 stored masses in `production/_storedLeptonMass_261030/`). One corrupt file is skipped
 (`.../DYJetsToTauTau_..._PDF_.../NanoV9MC2018_TrackFitV722_NanoProdv3/260322_021958/0002/NanoV9MC2018_2560.root`,
 basket index beyond the end of the file, 93958 events).
+
+## Official NanoAOD (DAS) samples
+
+Official NanoAOD v9 stores GenPart pt, eta and phi with an 8-bit mantissa (e.g. pt = 3.0, 2.1171875, 6.375), while
+the custom NanoAOD on SubMIT (TrackFitV722) keeps the pre-FSR leptons at full precision (22-23 bits). The rounding
+smears the pre-FSR boson. In the 10-50 GeV samples, 0.14% of the events of the official NanoAOD (mumu and ee alike)
+have a pre-FSR mass below 10 GeV, against 1.4e-6 in the custom NanoAOD, although the LHE masses agree (none below
+9.75 GeV). Against the local custom sample, the official mumu sample gives chi2/ndf 66/41 (pT), 81/16 (|Y|) and
+42/4 (mass); the official mumu and ee samples agree with each other (37/41, 12/16, 6.6/4). Including the 77.6 M
+official mumu events changed the 10-50 GeV part of the reference by 0.01-0.04% (+0.09% in 8-10 GeV).
+
+The DAS samples are therefore not used (`combine.py --withDAS10to50` and `--withEE10to50` add them, for studies
+only). The same applies to the mumu 2016 preVFP sample and to the nominal 2017/2018 files missing locally, which
+exist only as official NanoAOD.
+
+## Final reference
+
+Inputs are the local custom NanoAOD only, with the PDG lepton masses in the pre-FSR definition:
+
+| file | m > 50 GeV | 10-50 GeV | 2-10 GeV |
+|---|---|---|---|
+| `minnlo_dy_helicity_ref_binB_NanoAOD.hdf5` | Z -> mumu, 0.97e9 | Z -> mumu (private 2016 postVFP 689 M, 2017 47 M, 2018 9.6 M) | Z -> mumu (Born pT > 10 GeV), 0.11e9 |
+| `minnlo_dy_helicity_ref_binB_NanoAOD_mumutautau.hdf5` | Z -> mumu + Z -> tautau, 2.14e9 | same | same |
+
+No electron sample can be used. Above 50 GeV no Z -> ee NanoAOD from the gridpack of the analysis samples exists:
+the NanoGen sample is separately integrated, `DYJetsToEE_M-50_massWgtFix` comes from the older
+`Vj_NNLOPS/...-svn3756-...` gridpack (the production before the H2 fix), and the mass-binned samples start at
+100 GeV and are official NanoAOD. Between 10 and 50 GeV the Z -> ee samples exist only as official NanoAOD.
