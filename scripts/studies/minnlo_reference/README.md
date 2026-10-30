@@ -210,6 +210,10 @@ NanoAOD stores `GenPart_mass = 0` for leptons, but the generator leptons are mas
 
 - **LHE:** POWHEG computes the matrix element with massless leptons and writes them massive, keeping the boson
   momentum: `LHEPart_mass` is 1.777 GeV for the taus and 0.1057 GeV for the muons (stored with a 13-bit mantissa).
+  In the MiNNLO Zj code (svn r3900, the gridpacks' revision) `finalize_lh` in `Zj/Born.f` declares the Z as the
+  resonance whose mass is preserved and calls `lhefinitemasses` (`POWHEG-BOX-V2/reshufflemoms.f`), which gives the
+  final-state leptons the masses of `Zj/init_couplings.f`: `lhfm/emass`, `lhfm/mumass`, `lhfm/taumass` with
+  defaults 0.000511, 0.1057 and 1.777 GeV. The gridpacks' `powheg.input` sets none of them.
 - **MiniAOD** (`miniaod_lepton_mass.py`, 654 tautau and 701 mumu events of the 2016 postVFP samples): the PHOTOS
   pre-FSR copies (status 746), i.e. the pre-FSR leptons of the analysis, have 1.777000 GeV (498 of 498 taus) and
   0.105700 GeV (812 of 812 muons). Pythia keeps the generator's masses (decayed taus: 1308 at 1.777, 7 at 1.77682).
