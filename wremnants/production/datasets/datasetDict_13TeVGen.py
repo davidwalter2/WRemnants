@@ -742,3 +742,44 @@ dataDict_nanoGen.update(
         },
     }
 )
+
+# The samples of the 2016 postVFP analysis (Zmumu_2016PostVFP, Zmumu10to50_2016PostVFP, Ztautau_2016PostVFP,
+# Ztautau10to50_2016PostVFP), for references made of exactly the events that the corrections are applied to. The
+# Z -> tautau cross sections are at boson level (before the tau decays); the 10-50 GeV tautau sample is a private
+# production with its own gridpack.
+dataDict_nanoGen.update(
+    {
+        "Zmumu2016PostVFP_MiNNLO": {
+            "filepaths": [
+                f"{_nanoaod_submit}/DYJetsToMuMu_H2ErratumFix_PDFExt_{_minnlo_dy}/{_eras_v9['2016PostVFP']}"
+            ],
+            "xsec": xsec_DYJetsToLL,
+            "group": "Zmumu",
+            "auxiliary": True,
+        },
+        "Zmumu10to50_2016PostVFP_MiNNLO": {
+            "filepaths": [
+                f"{_nanoaod_submit}/DYJetsToMuMu_M-10to50_H2ErratumFix_{_minnlo_dy}/{_eras_v9['2016PostVFP']}"
+            ],
+            "xsec": _common.xsec_DYJetsToLLMass10to50,
+            "group": "Zmumu",
+            "auxiliary": True,
+        },
+        "Ztautau2016PostVFP_MiNNLO": {
+            "filepaths": [
+                f"{_nanoaod_submit}/DYJetsToTauTau_M-50_AtLeastOneEorMuDecay_H2ErratumFix_PDF_{_minnlo_dy}/{_eras_v9['2016PostVFP']}"
+            ],
+            "xsec": xsec_DYJetsToLL,
+            "group": "Ztautau",
+            "auxiliary": True,
+        },
+        "Ztautau10to50_2016PostVFP_MiNNLO": {
+            "filepaths": [
+                "/ceph/submit/data/user/d/david_w/MC_Production/261011_DYTT_M10to50/results/nano_merged"
+            ],
+            "xsec": _common.xsec_DYJetsToTauTauMass10to50,
+            "group": "Ztautau",
+            "auxiliary": True,
+        },
+    }
+)

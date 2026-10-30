@@ -43,8 +43,24 @@ EXPECTED_EVENTS = {
     "Zmumu2to10_MiNNLO": 106438822,
     "ZtautauNanoAOD_MiNNLO": 1169399228
     - 93958,  # one corrupt file skipped (run_tautau.sh)
+    "Zmumu2016PostVFP_MiNNLO": 297324977,
+    "Zmumu10to50_2016PostVFP_MiNNLO": 688802757,
+    "Ztautau2016PostVFP_MiNNLO": 148941820,
+    "Ztautau10to50_2016PostVFP_MiNNLO": 19995909,
 }
 NANOGEN_M50 = ["Zmumu_NanoGenPDFExt2WVars", "Zee_NanoGenPDFExt2WVars"]
+# sample sets of the references made of exactly the events of the 2016 postVFP analysis samples
+SETS_2016 = {
+    "2016mumu": {
+        "m50": ["Zmumu2016PostVFP_MiNNLO"],
+        "m10to50": ["Zmumu10to50_2016PostVFP_MiNNLO"],
+        "m2to10": ["Zmumu2to10_MiNNLO"],
+    },
+    "2016tautau": {
+        "m50": ["Ztautau2016PostVFP_MiNNLO"],
+        "m10to50": ["Ztautau10to50_2016PostVFP_MiNNLO"],
+    },
+}
 GROUPS = {
     "m50": ["ZmumuNanoAOD_MiNNLO"],
     "m10to50": ["Zmumu10to50local_MiNNLO"],
@@ -163,6 +179,18 @@ def consistency(samples, names, window=(60, 120), mrange=(50, None)):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--out", required=True)
+    p.add_argument(
+        "--set",
+        default="run2",
+        choices=["run2", *SETS_2016],
+        help="run2: the Run 2 NanoAOD samples (options below); 2016mumu / 2016tautau: exactly the 2016 "
+        "postVFP analysis samples",
+    )
+    p.add_argument(
+        "--name",
+        default="Zmumu_13TeVGen",
+        help="dataset name of the combined histogram in the output",
+    )
     # The DAS samples are official NanoAOD, which stores GenPart pt, eta and phi with an 8-bit mantissa; the local
     # custom NanoAOD has full precision. Their pre-FSR boson is therefore smeared, and they are for studies only.
     p.add_argument(
@@ -186,7 +214,13 @@ def main():
         help="include the NanoGen PDFExt_2WVars samples (m > 50; different gridpack, studies only)",
     )
     a = p.parse_args()
-    groups = {k: list(v) for k, v in GROUPS.items()}
+    if a.set != "run2" and (
+        a.withDAS10to50 or a.withEE10to50 or a.withTauTau or a.withNanoGen
+    ):
+        raise ValueError("the --with* options only apply to --set run2")
+    groups = {
+        k: list(v) for k, v in (GROUPS if a.set == "run2" else SETS_2016[a.set]).items()
+    }
     if a.withEE10to50:
         groups["m10to50"].append("Zee10to50DAS_MiNNLO")
     if a.withDAS10to50:
@@ -246,10 +280,10 @@ def main():
     }
     entry = dict(
         dataset=dict(
-            name="Zmumu_13TeVGen",
+            name=a.name,
             xsec=ref["xsec"],
             is_data=False,
-            group="Zmumu",
+            group=a.name.split("_")[0],
             combined_from={k: v for k, v in groups.items()},
         ),
         weight_sum=ref["weight_sum"],
@@ -257,7 +291,7 @@ def main():
         output={"nominal_gen": H},
     )
     with h5py.File(a.out, "w") as f:
-        ioutils.pickle_dump_h5py("Zmumu_13TeVGen", entry, f)
+        ioutils.pickle_dump_h5py(a.name, entry, f)
         ioutils.pickle_dump_h5py(
             "meta_info", dict(description=__doc__, report=report), f
         )

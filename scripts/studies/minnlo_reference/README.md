@@ -154,3 +154,32 @@ No electron sample can be used. Above 50 GeV no Z -> ee NanoAOD from the gridpac
 the NanoGen sample is separately integrated, `DYJetsToEE_M-50_massWgtFix` comes from the older
 `Vj_NNLOPS/...-svn3756-...` gridpack (the production before the H2 fix), and the mass-binned samples start at
 100 GeV and are official NanoAOD. Between 10 and 50 GeV the Z -> ee samples exist only as official NanoAOD.
+
+## 2016 postVFP references (per corrected sample)
+
+A correction made from a reference of exactly the events it is applied to cancels their generator-level statistical
+fluctuations (sigma_UL and the A_i) to first order; with a fraction f of the reference made of the corrected events,
+a relative variance (1 - f)/N remains. The 2016 postVFP analysis corrects `Zmumu_2016PostVFP` (PDFExt only),
+`Zmumu10to50_2016PostVFP`, `Ztautau_2016PostVFP` (PDF) and `Ztautau10to50_2016PostVFP` (private), so there are two
+references (`combine.py --set 2016mumu` / `--set 2016tautau`, production `run_2016.sh`):
+
+| file | m > 50 GeV | 10-50 GeV | 2-10 GeV |
+|---|---|---|---|
+| `minnlo_dy_helicity_ref_binB_2016PostVFP_mumu.hdf5` (`Zmumu_13TeVGen`) | 297.3 M | 688.8 M | 106.4 M |
+| `minnlo_dy_helicity_ref_binB_2016PostVFP_tautau.hdf5` (`Ztautau_13TeVGen`) | 148.9 M | 20.0 M (private) | - |
+
+The two agree (2016 tautau / mumu, m > 50: chi2/ndf 29/41 in pT, 12/16 in |Y|, 29/25 in mass, A0-A7 summed 326/328).
+
+`check_reference.py` checks every bin above 10 GeV for sigma_UL > 0 and for a positive denominator of the correction by
+helicity, 1 + cos^2 theta + sum A_i P_i, at all angles:
+
+| reference | median stat., 60-120 GeV | ill-defined bins (of 19024) | their cross section | ill-defined in 60<m<120, \|Y\|<2.5, pT<100 |
+|---|---|---|---|---|
+| Run 2 mumu | 0.67% | 417 | 1e-5 | 0 |
+| 2016 mumu | 1.21% | 591 (145 sigma_UL <= 0, 446 bracket <= 0) | 4e-5 | 0 (smallest N_eff 105) |
+| 2016 tautau | 1.71% | 968 (192, 776) | 3.4e-4 | 2 (and 10 with N_eff < 100) |
+
+The ill-defined bins sit at |Y| > 3.5 (three quarters of them, at all pT), at pT > 200 GeV, at m > 120 GeV in the first
+pT bins, and, for tautau, at 10-50 GeV above 100 GeV in pT, where the private sample has 20 M events. The analysis-
+region cases of tautau are in the first pT bin (0-0.5 GeV) at 106-120 GeV. These bins need a fallback when the
+correction is built (no correction, or merged bins).
