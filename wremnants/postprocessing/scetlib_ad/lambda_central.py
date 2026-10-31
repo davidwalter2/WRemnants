@@ -200,7 +200,9 @@ def extract_corr_config(corr_dict, tag, proc, applied_to_nominal=True):
     )
 
 
-def build_lambda_central_meta(theory_corr_tags, procs=("Z", "W"), data_dir=None):
+def build_lambda_central_meta(
+    theory_corr_tags, procs=("Z", "W", "Ztautau"), data_dir=None
+):
     """``{proc: lambda_central}`` for the histmaker's output metadata.
 
     Reads the CENTRAL correction pkl (``theory_corr_tags[0]``; the rest are
@@ -212,7 +214,10 @@ def build_lambda_central_meta(theory_corr_tags, procs=("Z", "W"), data_dir=None)
 
 
 def build_corr_config_meta(
-    theory_corr_tags, procs=("Z", "W"), data_dir=None, applied_to_nominal=True
+    theory_corr_tags,
+    procs=("Z", "W", "Ztautau"),
+    data_dir=None,
+    applied_to_nominal=True,
 ):
     """``{proc: corr_config}`` for the histmaker's output metadata.
 

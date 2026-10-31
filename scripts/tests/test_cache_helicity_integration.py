@@ -111,7 +111,7 @@ if __name__ == "__main__":
             result = validator.closure(path, label, generator)
             summary.append(result)
         recorded = lambda_central.build_corr_config_meta(
-            [args.nominal_name], procs=[label], data_dir=str(options.output)
+            [args.nominal_name], data_dir=str(options.output)
         )
         assert recorded[label]["config"]["QCD"]["alphas_mu0"] == ".118"
     (options.output / "mock_closure.json").write_text(

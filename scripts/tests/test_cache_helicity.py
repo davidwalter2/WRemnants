@@ -280,22 +280,36 @@ class HelicityTests(unittest.TestCase):
         ref, labels, status, target = fixture()
         corr, _ = hc.grouped_tensor(ref, target, labels, status, ["central", "v1"])
         gen = "mockHelicity_pdfvars"
+        from wremnants.postprocessing.scetlib_ad import lambda_central
+
         with tempfile.TemporaryDirectory() as tmp:
+            outdir = pathlib.Path(tmp) / "TheoryCorrections"
+            outdir.mkdir()
             for label, factor in [("Z", 1.0), ("Ztautau", 2.0)]:
                 h = corr.copy()
                 h.values()[..., 1, :] *= factor
-                with lz4.frame.open(f"{tmp}/{gen}_Corr{label}.pkl.lz4", "wb") as stream:
+                with lz4.frame.open(
+                    f"{outdir}/{gen}_Corr{label}.pkl.lz4", "wb"
+                ) as stream:
                     pickle.dump(
                         {
                             label: {
                                 tc.get_corr_name(gen): h,
                                 "correction_metadata": hc.WEIGHT_METADATA,
-                            }
+                            },
+                            "file_meta_data": {
+                                "mock_cache": {
+                                    "config": {
+                                        "Nonperturbative": {"lambda2": ".25"},
+                                        "QCD": {"alphas_mu0": ".118"},
+                                    }
+                                }
+                            },
                         },
                         stream,
                     )
             helpers = tc.load_corr_helpers(
-                ["Zmumu_13TeVGen", "Ztautau_13TeVGen"], [gen], base_dir=tmp
+                ["Zmumu_13TeVGen", "Ztautau_13TeVGen"], [gen], base_dir=str(outdir)
             )
             mu, tau = (helpers[p][gen] for p in helpers)
             self.assertEqual(mu.correction_metadata, hc.WEIGHT_METADATA)
@@ -303,6 +317,10 @@ class HelicityTests(unittest.TestCase):
                 tau.hist.values()[..., 1, :], 2 * mu.hist.values()[..., 1, :]
             )
             self.assertEqual(mu.hist.axes.name[-3:], ("helicity", "corr", "vars"))
+
+            configs = lambda_central.build_corr_config_meta([gen], data_dir=tmp)
+            self.assertEqual(set(configs), {"Z", "Ztautau"})
+            self.assertEqual(configs["Ztautau"]["config"]["QCD"]["alphas_mu0"], ".118")
 
     def test_nominal_weight_path(self):
         class Frame:
