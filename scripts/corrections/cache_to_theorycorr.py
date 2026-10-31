@@ -741,9 +741,12 @@ def helicity_main(args, backend=None):
         },
     }
     mapping = {}
+    active = (status == hc.STATUS["pass"]) & (
+        reference.axes["massVgen"].edges[:-1] >= min_mass
+    )[:, None, None, None]
     for name, (_, points) in zip(names, families):
         target, covered, variations = hc.evaluate_variations(
-            backend, reference, base, points
+            backend, reference, base, points, active=active
         )
         corr, audit = hc.grouped_tensor(
             reference,
@@ -760,6 +763,7 @@ def helicity_main(args, backend=None):
             theory_corrections.get_corr_name(name): corr,
             "minnlo_ref_hist": reference,
             "fine_target_cross_sections": target,
+            "target_evaluated": active & covered,
             "grouped_cross_sections": audit,
             "correction_metadata": dict(
                 hc.WEIGHT_METADATA,
@@ -774,6 +778,13 @@ def helicity_main(args, backend=None):
         mapping[name] = {
             "file": str(outfile),
             "variations": variations,
+            "nonpositive_target_ul_groups": {
+                label: int(count)
+                for label, count in zip(
+                    points, audit["nonpositive_target_ul"].sum(axis=0)
+                )
+                if count
+            },
             "group_status": {
                 str(k): int(v)
                 for k, v in zip(*np.unique(audit["reason"], return_counts=True))

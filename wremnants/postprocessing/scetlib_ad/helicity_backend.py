@@ -33,6 +33,8 @@ class HelicityBackend:
             raise ValueError("No helicity cache shards")
         self.manifests = []
         for path in self.paths:
+            if not (path / "READY").is_file():
+                raise ValueError(f"Helicity bundle is not READY: {path}")
             manifest = json.loads((path / "manifest.json").read_text())
             if manifest.get("format") != "scetlib-helicity-bundle-v1":
                 raise ValueError(f"Unsupported helicity bundle: {path}")
@@ -140,7 +142,10 @@ class _Shard:
     def _evaluate(self, point):
         point = np.asarray(point, dtype=float)
         if self._last_point is None or not np.array_equal(point, self._last_point):
-            result = self.native.evaluate(point, folded=False)
+            # The public API also forms Ai in unused empty cells. The raw
+            # columns are validated on active cells by the converter.
+            with np.errstate(divide="ignore", invalid="ignore"):
+                result = self.native.evaluate(point, folded=False)
             if result["labels"] != [
                 "sigma_UL_matched",
                 "sigma_UL_FO",

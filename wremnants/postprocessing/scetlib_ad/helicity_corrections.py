@@ -94,8 +94,8 @@ def matched_helicities(matched_ul, fo):
         raise ValueError("Expected FO shape matched_UL.shape + (9,)")
     if not np.isfinite(fo).all() or not np.isfinite(matched_ul).all():
         raise ValueError("Nonfinite cache evaluation")
-    if np.any(fo[..., 0] == 0) or np.any(matched_ul <= 0):
-        raise ValueError("Zero FO or nonpositive matched cache sigma_UL")
+    if np.any(fo[..., 0] == 0):
+        raise ValueError("Zero FO cache sigma_UL")
     return matched_ul[..., None] * fo / fo[..., :1]
 
 
@@ -166,7 +166,7 @@ def grouped_tensor(
     )
     result.values(flow=True)[...] = 0.0
     result.values(flow=True)[..., 0, :, :] = 1.0
-    rows, ds, ns, reasons = [], [], [], []
+    rows, ds, ns, reasons, nonpositive = [], [], [], [], []
     ids, inverse, counts = np.unique(labels, return_inverse=True, return_counts=True)
     order = np.argsort(inverse.ravel(), kind="stable")
     members = np.split(order, np.cumsum(counts)[:-1])
@@ -196,14 +196,17 @@ def grouped_tensor(
         if reason == "pass":
             if not np.isfinite(d).all() or d[0] <= 0:
                 raise ValueError(f"Nonpositive/nonfinite reference UL in group {group}")
-            if np.any(n[0] <= 0):
-                raise ValueError(f"Nonpositive target UL in group {group}")
+            if n[0, 0] <= 0:
+                raise ValueError(f"Nonpositive central target UL in group {group}")
             physical[mask, :, 0, :] = (d / d[0])[:, None]
             physical[mask, :, 1, :] = n / d[0]
         rows.append(group)
         ds.append(d)
         ns.append(n)
         reasons.append(reason)
+        nonpositive.append(
+            (n[0] <= 0) if reason == "pass" else np.zeros(len(variations), dtype=bool)
+        )
     result.values()[...] = physical.reshape(result.values().shape)
     audit = {
         "group_ids": np.array(rows),
@@ -213,12 +216,17 @@ def grouped_tensor(
         "labels": labels,
         "status": status,
         "covered": covered,
+        "nonpositive_target_ul": np.array(nonpositive),
     }
     return result, audit
 
 
-def evaluate_variations(backend, reference, base, points):
+def evaluate_variations(backend, reference, base, points, active=None):
     """Replay full matched vectors, but vary FO only for scales/PDF/alphaS.
+
+    Only active cells need a defined FO ratio. Empty/outside/below-support
+    cells can have zero FO UL and are not divided. Signed fine-bin matched UL
+    is allowed; positivity is checked after group aggregation.
 
     Backend protocol: bins (n,6), param_names, anchor, rapidity_factor,
     matched(point)->(n,), fixed_order(point)->(n,9). Shard assembly belongs
@@ -232,7 +240,7 @@ def evaluate_variations(backend, reference, base, points):
         mapping = None
         for shard in backend.iter_shards():
             values, present, shard_mapping = evaluate_variations(
-                shard, reference, base, points
+                shard, reference, base, points, active=active
             )
             if np.any(covered & present):
                 raise ValueError("Duplicate cache cells across shards")
@@ -246,6 +254,10 @@ def evaluate_variations(backend, reference, base, points):
             raise ValueError("No cache shards")
         return target, covered, mapping
     indices = grid_indices(backend.bins, reference)
+    use = np.array(
+        [True if active is None else bool(active[cell]) for cell in indices], dtype=bool
+    )
+    selected_indices = [cell for cell, keep in zip(indices, use) if keep]
     target = np.zeros(reference.values().shape + (len(points),))
     covered = np.zeros(reference.values().shape[:-1], dtype=bool)
     for index in indices:
@@ -269,11 +281,13 @@ def evaluate_variations(backend, reference, base, points):
         key = fo_point.tobytes()
         if key not in fo_cache:
             fo_cache[key] = backend.fixed_order(fo_point)
-        values = matched_helicities(backend.matched(point), fo_cache[key])
+        values = matched_helicities(
+            np.asarray(backend.matched(point))[use], np.asarray(fo_cache[key])[use]
+        )
         values *= backend.rapidity_factor
-        if values.shape != (len(indices), 9):
+        if values.shape != (len(selected_indices), 9):
             raise ValueError("Backend result does not match its bin list")
-        for cell, value in zip(indices, values):
+        for cell, value in zip(selected_indices, values):
             target[cell + (slice(None), var)] = value
         mapping.append(
             {

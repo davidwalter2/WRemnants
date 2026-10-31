@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Small numerical and real loader/helper tests; no SCETlib build needed."""
 
+import configparser
 import json
 import pathlib
 import pickle
@@ -93,6 +94,20 @@ class HelicityTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Zero FO"):
             hc.matched_helicities(np.ones(1), np.zeros((1, 9)))
 
+    def test_signed_alternate_preserved(self):
+        ref, labels, status, target = fixture()
+        target[..., 1] *= -1.0
+        corr, audit = hc.grouped_tensor(
+            ref, target, labels, status, ["central", "signed"]
+        )
+        np.testing.assert_array_equal(
+            audit["nonpositive_target_ul"][:, 1], audit["reason"] == "pass"
+        )
+        self.assertLess(corr.values()[1, 0, 0, 0, 0, 1, 1], 0.0)
+        target[..., 0] *= -1.0
+        with self.assertRaisesRegex(ValueError, "Nonpositive central"):
+            hc.grouped_tensor(ref, target, labels, status, ["central", "signed"])
+
     def test_axes_and_shards(self):
         ref, *_ = fixture()
         perm = [4, 2, 0, 3, 1]
@@ -133,6 +148,56 @@ class HelicityTests(unittest.TestCase):
         self.assertNotEqual(v[1, 5], v[1, 0])
         self.assertNotEqual(v[1, 6], v[1, 0])
         self.assertEqual([m["label"] for m in mapping], list(points))
+
+    def test_shifted_anchor_with_native_parameters(self):
+        from scripts.corrections.cache_to_theorycorr import helicity_evaluation_point
+
+        conf = configparser.ConfigParser()
+        conf.read_dict(
+            {"QCD": {"alphas_mu0": ".118"}, "Nonperturbative": {"lambda2": ".25"}}
+        )
+        backend = SimpleNamespace(
+            param_names=["alphas", "np_eff_lambda2", "hq_blend"],
+            anchor=np.array([0.118, 0.25, 0.0]),
+            conf=conf,
+            native_anchor_check=True,
+        )
+        overrides, base, cfg, native_only = helicity_evaluation_point(
+            backend, ["lambda2=0.5"]
+        )
+        np.testing.assert_array_equal(base, [0.118, 0.5, 0.0])
+        self.assertEqual(cfg["Nonperturbative"]["lambda2"], "0.5")
+        self.assertEqual(overrides, {"lambda2": 0.5})
+        self.assertEqual(native_only, ["hq_blend"])
+        backend.native_anchor_check = False
+        with self.assertRaisesRegex(ValueError, "native-only"):
+            helicity_evaluation_point(backend, [])
+
+    def test_unused_cache_cells(self):
+        ref, labels, status, target = fixture()
+
+        class EmptyOutside(MockBackend):
+            def fixed_order(self, point):
+                values = super().fixed_order(point)
+                values[0] = 0.0
+                return values
+
+        backend = EmptyOutside()
+        points = OrderedDict(central={})
+        with self.assertRaisesRegex(ValueError, "Zero FO"):
+            hc.evaluate_variations(backend, ref, backend.anchor, points)
+        active = status == hc.STATUS["pass"]
+        values, covered, _ = hc.evaluate_variations(
+            backend, ref, backend.anchor, points, active=active
+        )
+        self.assertEqual(covered.sum(), 2)
+        np.testing.assert_array_equal(values[2, 1, 2, 0], 0.0)
+        self.assertGreater(values[1, 0, 0, 0, 0, 0], 0.0)
+        fo = np.zeros((2, 9))
+        fo[:, 0] = 1.0
+        np.testing.assert_array_equal(
+            hc.matched_helicities(np.array([-1.0, 2.0]), fo)[:, 0], [-1.0, 2.0]
+        )
 
     def test_shard_streaming(self):
         ref, *_ = fixture()
@@ -179,6 +244,7 @@ class HelicityTests(unittest.TestCase):
             for i, row in enumerate(MockBackend.bins):
                 path = root / str(i)
                 path.mkdir()
+                (path / "READY").touch()
                 paths.append(path)
                 (path / "fo.conf").write_text("[QCD]\nalphas_mu0=.118\n")
                 manifest = dict(
@@ -217,11 +283,11 @@ class HelicityTests(unittest.TestCase):
                     Native.live -= 1
 
                 def evaluate(self, point, folded):
-                    assert folded is False
                     v = np.zeros((1, 10))
                     v[:, :3] = [3.0, 2.0, 0.2]
                     return dict(
-                        value=v,
+                        value=v * (2 if folded else 1),
+                        sigma_i=v[:, 2:] / v[:, 1:2] * v[:, 0:1] * (2 if folded else 1),
                         labels=[
                             "sigma_UL_matched",
                             "sigma_UL_FO",
@@ -235,17 +301,31 @@ class HelicityTests(unittest.TestCase):
             )
             with patch.dict("sys.modules", {"helicity_cache": module}):
                 backend = HelicityBackend(conf, paths, threads=1)
-                target, covered, _ = hc.evaluate_variations(
+                target, covered, mapping = hc.evaluate_variations(
                     backend, ref, backend.anchor, OrderedDict(central={})
                 )
                 np.testing.assert_allclose(target[covered][:, 0, 0], 6.0)
                 np.testing.assert_allclose(target[covered][:, 1, 0], 0.6)
                 self.assertEqual(Native.maximum, 1)
                 self.assertEqual(Native.live, 0)
+                from scripts.tests.validate_cache_helicity import check_native_numerator
+
+                payload = dict(
+                    fine_target_cross_sections=target,
+                    target_evaluated=covered,
+                    grouped_cross_sections=dict(covered=covered),
+                    variation_points=mapping,
+                )
+                checked = check_native_numerator(payload, ref, paths, 1)
+                self.assertEqual(checked["bins"], 2)
+                self.assertLess(checked["max_error_over_target_UL"], 1e-15)
                 with self.assertRaisesRegex(ValueError, "Duplicate"):
                     HelicityBackend(conf, [paths[0], paths[0]])
                 conf.write_text("[QCD]\nalphas_mu0=.120\n")
                 with self.assertRaisesRegex(ValueError, "--conf"):
+                    HelicityBackend(conf, paths)
+                (paths[0] / "READY").unlink()
+                with self.assertRaisesRegex(ValueError, "not READY"):
                     HelicityBackend(conf, paths)
 
     def test_rejections_and_partial(self):
