@@ -234,20 +234,43 @@ def load_corr_helpers(
             else:
                 label = proc[0]
 
-            candidate_fnames = [
-                f"{base_dir}/{generator}_Corr{label}.pkl.lz4",
-                f"{base_dir}/{generator}Corr{label}.pkl.lz4",
+            # Prefer a sample-family reference when one was explicitly supplied.
+            labels = ["Ztautau", label] if proc.startswith("Ztautau") else [label]
+            candidates = [
+                (f"{base_dir}/{generator}{separator}Corr{candidate}.pkl.lz4", candidate)
+                for candidate in labels
+                for separator in ("_", "")
             ]
-            fname = next((f for f in candidate_fnames if os.path.isfile(f)), None)
+            candidate_fnames = [path for path, _ in candidates]
+            fname, label = next(
+                (
+                    (path, candidate)
+                    for path, candidate in candidates
+                    if os.path.isfile(path)
+                ),
+                (None, label),
+            )
             if fname is None:
                 logger.warning(
                     f"Did not find correction file {candidate_fnames[0]} for process {proc}, generator {generator}. No correction will be applied for this process!"
                 )
                 continue
             logger.debug(f"Make theory correction helper for file: {fname}")
-            corrh = load_corr_hist(
-                fname, label, get_corr_name(generator, minnlo_ratio=minnlo_ratio)
+            corrh, correction_metadata = load_corr_hist(
+                fname,
+                label,
+                get_corr_name(generator, minnlo_ratio=minnlo_ratio),
+                return_metadata=True,
             )
+            weight_mode = correction_metadata.get("denominator_weight")
+            if weight_mode not in (None, "generator_nominal"):
+                raise ValueError(
+                    f"Unknown correction denominator weight: {weight_mode}"
+                )
+            if weight_mode == "generator_nominal" and "Helicity" not in generator:
+                raise ValueError(
+                    "generator_nominal metadata requires a Helicity correction"
+                )
             numh = None
             if (
                 (generator == generators[0])
@@ -260,7 +283,10 @@ def load_corr_helpers(
                 )
                 numh = load_corr_hist(fname, label, f"{generator}_hist")
 
-            corrh = postprocess_corr_hist(corrh, numh)
+            # Component-wise envelopes do not define coherent angular predictions.
+            # Metadata-bearing helicity files already carry their full variations.
+            if weight_mode is None:
+                corrh = postprocess_corr_hist(corrh, numh)
             if not make_tensor:
                 corr_helpers[proc][generator] = corrh
             elif "Helicity" in generator:
@@ -272,6 +298,8 @@ def load_corr_helpers(
                     corrh,
                     tensor_weight=generator in theory_corr_weight_map,
                 )
+            if make_tensor:
+                corr_helpers[proc][generator].correction_metadata = correction_metadata
     for generator in generators:
         if not any([generator in corr_helpers[proc] for proc in procs]):
             logger.warning(
@@ -306,7 +334,17 @@ def define_theory_corr(df, dataset_name, helpers, generators, modify_central_wei
         helper = dataset_helpers[generator]
 
         if "Helicity" in generator:
-            # TODO check carefully if the weight below should instead be f"{generator}_corr_weight"  (though it's irrelevant as long as there's only one theory correction)
+            weight_column = "nominal_weight_uncorr"
+            if (
+                getattr(helper, "correction_metadata", {}).get("denominator_weight")
+                == "generator_nominal"
+            ):
+                # This reference has no PDF reweighting. The numerator supplies
+                # the complete PDF/alphaS dependence for every tensor entry.
+                df = define_theory_corr_weight_column(
+                    df, generator, generator_nominal=True
+                )
+                weight_column = f"{generator}_corr_weight"
             df = df.Define(
                 f"{generator}Weight_tensor",
                 helper,
@@ -316,7 +354,7 @@ def define_theory_corr(df, dataset_name, helpers, generators, modify_central_wei
                     "ptVgen",
                     "chargeVgen",
                     "csSineCosThetaPhigen",
-                    "nominal_weight_uncorr",
+                    weight_column,
                 ],
             )
         else:
@@ -343,8 +381,13 @@ def define_theory_corr(df, dataset_name, helpers, generators, modify_central_wei
     return df
 
 
-def define_theory_corr_weight_column(df, generator):
-    if generator in theory_corr_weight_map:
+def define_theory_corr_weight_column(df, generator, *, generator_nominal=False):
+    if generator_nominal:
+        df = df.Define(
+            f"{generator}_corr_weight",
+            "nominal_weight_uncorr/central_pdf_weight",
+        )
+    elif generator in theory_corr_weight_map:
         values = theory_corr_weight_map[generator]["weights"]
         df = df.Define(
             f"{generator}_corr_weight",
@@ -717,7 +760,7 @@ def pdfBugfixMSHT20(df, tensorPDFName):
     )
 
 
-def load_corr_hist(filename, proc, histname):
+def load_corr_hist(filename, proc, histname, *, return_metadata=False):
     with lz4.frame.open(filename) as f:
         corr = pickle.load(f)
         try:
@@ -725,6 +768,8 @@ def load_corr_hist(filename, proc, histname):
         except KeyError as e:
             histname = histname.replace("N2LO", "N2L0")
             corrh = corr[proc][histname]
+    if return_metadata:
+        return corrh, corr[proc].get("correction_metadata", {})
     return corrh
 
 
