@@ -176,6 +176,9 @@ def grouped_tensor(
     # contiguous buffer, then assign it back once, so reshape cannot lose writes.
     physical = result.values().copy().reshape(-1, 9, 2, len(variations))
     for group, mask in zip(ids, members):
+        coordinates = np.unravel_index(mask, shape)
+        if np.unique(coordinates[1]).size != 1 or np.unique(coordinates[3]).size != 1:
+            raise ValueError(f"Group {group} mixes rapidity or charge bins")
         code = int(status.ravel()[mask][0])
         reason = "pass"
         if code != STATUS["pass"]:
@@ -221,6 +224,27 @@ def evaluate_variations(backend, reference, base, points):
     matched(point)->(n,), fixed_order(point)->(n,9). Shard assembly belongs
     to the backend; numerical construction is independently mock-testable.
     """
+    if hasattr(backend, "iter_shards"):
+        # Load one shard at a time and evaluate all variations while it is hot.
+        # Keeping every compressed rule in memory is prohibitive on full grids.
+        target = np.zeros(reference.values().shape + (len(points),))
+        covered = np.zeros(reference.values().shape[:-1], dtype=bool)
+        mapping = None
+        for shard in backend.iter_shards():
+            values, present, shard_mapping = evaluate_variations(
+                shard, reference, base, points
+            )
+            if np.any(covered & present):
+                raise ValueError("Duplicate cache cells across shards")
+            if mapping is not None and mapping != shard_mapping:
+                raise ValueError("Shard parameter points disagree")
+            target[present] = values[present]
+            covered |= present
+            mapping = shard_mapping
+            del shard
+        if mapping is None:
+            raise ValueError("No cache shards")
+        return target, covered, mapping
     indices = grid_indices(backend.bins, reference)
     target = np.zeros(reference.values().shape + (len(points),))
     covered = np.zeros(reference.values().shape[:-1], dtype=bool)

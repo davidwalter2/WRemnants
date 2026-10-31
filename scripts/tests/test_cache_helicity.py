@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """Small numerical and real loader/helper tests; no SCETlib build needed."""
 
+import json
+import pathlib
 import pickle
 import tempfile
 import unittest
 from collections import OrderedDict
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import hist
 import lz4.frame
@@ -75,6 +79,20 @@ class HelicityTests(unittest.TestCase):
         np.testing.assert_array_equal(corr.values(flow=True)[0, 1, 1, 0], identity)
         self.assertIn("below_support", audit["reason"])
 
+    def test_signed_reference_group(self):
+        ref, labels, status, target = fixture()
+        ref.values()[1, 0, 0, 0] *= -0.5
+        corr, audit = hc.grouped_tensor(ref, target, labels, status, ["central", "v1"])
+        group = labels[1, 0, 0, 0]
+        row = list(audit["group_ids"]).index(group)
+        self.assertGreater(audit["reference"][row, 0], 0.0)
+        np.testing.assert_allclose(
+            corr.values()[1, 0, 0, 0, :, 1, :],
+            audit["target"][row] / audit["reference"][row, 0],
+        )
+        with self.assertRaisesRegex(ValueError, "Zero FO"):
+            hc.matched_helicities(np.ones(1), np.zeros((1, 9)))
+
     def test_axes_and_shards(self):
         ref, *_ = fixture()
         perm = [4, 2, 0, 3, 1]
@@ -115,6 +133,120 @@ class HelicityTests(unittest.TestCase):
         self.assertNotEqual(v[1, 5], v[1, 0])
         self.assertNotEqual(v[1, 6], v[1, 0])
         self.assertEqual([m["label"] for m in mapping], list(points))
+
+    def test_shard_streaming(self):
+        ref, *_ = fixture()
+        backend = MockBackend()
+        points = OrderedDict(central={}, pdf1={"pdf_eig0": 1.0})
+        expected, coverage, mapping = hc.evaluate_variations(
+            backend, ref, backend.anchor, points
+        )
+        shards = []
+        for i in range(2):
+            shard = SimpleNamespace(
+                bins=backend.bins[i : i + 1],
+                param_names=backend.param_names,
+                anchor=backend.anchor,
+                rapidity_factor=2.0,
+                matched=lambda p, i=i: backend.matched(p)[i : i + 1],
+                fixed_order=lambda p, i=i: backend.fixed_order(p)[i : i + 1],
+            )
+            shards.append(shard)
+        streamed = SimpleNamespace(iter_shards=lambda: iter(reversed(shards)))
+        result, present, recorded = hc.evaluate_variations(
+            streamed, ref, backend.anchor, points
+        )
+        np.testing.assert_array_equal(result, expected)
+        np.testing.assert_array_equal(present, coverage)
+        self.assertEqual(recorded, mapping)
+        streamed.iter_shards = lambda: iter([shards[0], shards[0]])
+        with self.assertRaisesRegex(ValueError, "Duplicate"):
+            hc.evaluate_variations(streamed, ref, backend.anchor, points)
+
+    def test_bundle_adapter(self):
+        from wremnants.postprocessing.scetlib_ad.helicity_backend import HelicityBackend
+
+        ref, *_ = fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "prod/scetlib_run").mkdir(parents=True)
+            (root / "prod/scetlib_run/defaults.conf").write_text(
+                "[QCD]\nalphas_mu0=.118\n"
+            )
+            conf = root / "matched.conf"
+            conf.write_text("[QCD]\nalphas_mu0=.118\n")
+            paths = []
+            for i, row in enumerate(MockBackend.bins):
+                path = root / str(i)
+                path.mkdir()
+                paths.append(path)
+                (path / "fo.conf").write_text("[QCD]\nalphas_mu0=.118\n")
+                manifest = dict(
+                    format="scetlib-helicity-bundle-v1",
+                    names=["alphas"],
+                    anchor=[0.118],
+                    components=[-2, *range(8)],
+                    n_eig=0,
+                    has_as=True,
+                    member_plan={},
+                    bins=[row.tolist()],
+                    folded_factor=2.0,
+                    raw_units="pb integrated over positive Y bin",
+                    angular_convention="positive-rapidity Collins-Soper; fold with beam-axis reversal",
+                    files_sha256={"matched.conf": hc.sha256(conf), "fo.conf": "mock"},
+                )
+                (path / "manifest.json").write_text(json.dumps(manifest))
+
+            class Native:
+                live = 0
+                maximum = 0
+
+                def __init__(self, path, threads):
+                    Native.live += 1
+                    Native.maximum = max(Native.maximum, Native.live)
+                    self.bins = np.array(
+                        json.loads((path / "manifest.json").read_text())["bins"]
+                    )
+                    self.names = ["alphas"]
+                    self.anchor = np.array([0.118])
+                    self.setup = SimpleNamespace(
+                        sing=SimpleNamespace(gradient_central=lambda: self.anchor)
+                    )
+
+                def __del__(self):
+                    Native.live -= 1
+
+                def evaluate(self, point, folded):
+                    assert folded is False
+                    v = np.zeros((1, 10))
+                    v[:, :3] = [3.0, 2.0, 0.2]
+                    return dict(
+                        value=v,
+                        labels=[
+                            "sigma_UL_matched",
+                            "sigma_UL_FO",
+                            *[f"sigma_{i}" for i in range(8)],
+                        ],
+                    )
+
+            module = SimpleNamespace(
+                HelicityCache=Native,
+                scetlib_setup=SimpleNamespace(repo_root=lambda: root),
+            )
+            with patch.dict("sys.modules", {"helicity_cache": module}):
+                backend = HelicityBackend(conf, paths, threads=1)
+                target, covered, _ = hc.evaluate_variations(
+                    backend, ref, backend.anchor, OrderedDict(central={})
+                )
+                np.testing.assert_allclose(target[covered][:, 0, 0], 6.0)
+                np.testing.assert_allclose(target[covered][:, 1, 0], 0.6)
+                self.assertEqual(Native.maximum, 1)
+                self.assertEqual(Native.live, 0)
+                with self.assertRaisesRegex(ValueError, "Duplicate"):
+                    HelicityBackend(conf, [paths[0], paths[0]])
+                conf.write_text("[QCD]\nalphas_mu0=.120\n")
+                with self.assertRaisesRegex(ValueError, "--conf"):
+                    HelicityBackend(conf, paths)
 
     def test_rejections_and_partial(self):
         ref, labels, status, target = fixture()
@@ -192,6 +324,33 @@ class HelicityTests(unittest.TestCase):
         self.assertEqual(frame.calls[-1][1], "nominal_weight_uncorr/central_pdf_weight")
         old = tc.define_theory_corr_weight_column(Frame(), gen)
         self.assertIn("LHEPdfWeight", old.calls[-1][1])
+
+    def test_scetlib_tensor_contract(self):
+        try:
+            from scetlib_run.helicity import wremnants_correction_tensor
+        except ImportError:
+            self.skipTest("SCETlib Python package not on PYTHONPATH")
+        ref, labels, status, target = fixture()
+        labels = np.arange(labels.size).reshape(labels.shape)
+        status = np.zeros_like(status)
+        ours, _ = hc.grouped_tensor(
+            ref, target, labels, status, ["central", "v1"], min_mass=0.0
+        )
+        upstream_target = hist.Hist(
+            *(
+                hist.axis.Variable(ref.axes[n].edges, name=m)
+                for n, m in zip(hc.AXES[:3], ["Q", "absY", "qT"])
+            ),
+            hist.axis.StrCategory(
+                ["UL"] + list(map(str, range(8))), name="helicity", overflow=False
+            ),
+            hist.axis.StrCategory(["central", "v1"], name="vars", overflow=False),
+        )
+        upstream_target.values()[...] = target[:, :, :, 0, :, :]
+        expected = wremnants_correction_tensor(upstream_target, ref)
+        np.testing.assert_array_equal(
+            ours.values(flow=True), expected.values(flow=True)
+        )
 
     def test_cpp_application(self):
         import ROOT

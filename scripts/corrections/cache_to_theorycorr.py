@@ -597,9 +597,225 @@ def correction_file(
     return outfile
 
 
+def helicity_evaluation_point(backend, entries):
+    """Check known NP overrides and the native-only part of the hcp1 registry.
+
+    HQ parameters are frozen at the bundle anchor here. They need not acquire
+    rabbit fit semantics merely to export a correction. The adapter checks ALL
+    original central values against SCETlib's configured registry before replay.
+    """
+    from types import SimpleNamespace
+
+    known, native_only = [], []
+    for i, name in enumerate(backend.param_names):
+        try:
+            adp.rabbit_name(name)
+            known.append(i)
+        except KeyError:
+            native_only.append(name)
+    if native_only and not getattr(backend, "native_anchor_check", False):
+        raise ValueError(
+            f"Cannot validate native-only parameter anchors: {native_only}"
+        )
+    core = SimpleNamespace(
+        param_names=[backend.param_names[i] for i in known],
+        anchor=backend.anchor[known],
+        conf=backend.conf,
+    )
+    overrides = parse_np_overrides(entries, core)
+    known_base = evaluation_base(core, overrides)
+    cfg = evaluation_config(core, overrides)
+    check_config_describes_point(core, cfg, known_base)
+    base = backend.anchor.copy()
+    base[known] = known_base
+    return overrides, base, cfg, native_only
+
+
+def helicity_main(args, backend=None):
+    """Separate entry point keeps the established scalar conversion unchanged."""
+    from wremnants.postprocessing.scetlib_ad import helicity_corrections as hc
+
+    if args.groups is None:
+        raise ValueError("--helicity requires --groups")
+    if args.eras != ["13TeVGen"] or args.minnloh != "nominal_gen":
+        raise ValueError("Helicity references require nominal_gen and eras=[13TeVGen]")
+    process, label, min_mass = (
+        ("Zmumu", "Z", 10.0)
+        if args.sample_family == "mumu"
+        else ("Ztautau", "Ztautau", 50.0)
+    )
+    with h5py.File(args.minnlo, "r") as handle:
+        if f"{process}_13TeVGen" not in handle:
+            raise ValueError(f"Missing requested reference sample {process}_13TeVGen")
+    reference = hc.canonical_reference(
+        input_tools.read_mu_hist_combine_tau(
+            str(args.minnlo),
+            process,
+            "nominal_gen",
+            eras=["13TeVGen"],
+            combine_with_tau=False,
+        )
+    )
+    groups, status, group_meta = hc.read_groups(
+        args.groups, reference, reference_path=args.minnlo, process=process
+    )
+    if backend is None:
+        from wremnants.postprocessing.scetlib_ad.helicity_backend import HelicityBackend
+
+        backend = HelicityBackend(
+            args.conf, [args.cache, *args.cache_shards], threads=args.threads
+        )
+    overrides, base, cfg, native_only = helicity_evaluation_point(
+        backend, args.np_lambda
+    )
+    families = [
+        (
+            args.nominal_name,
+            OrderedDict(central={}) if args.central_only else nonpdf_points(),
+        )
+    ]
+    if args.pdfvars_name or args.pdfas_name:
+        _, info, as_cen = cache_pdf(args.conf, args.pdf)
+        if info["combine"] != "asymHessian":
+            raise ValueError(
+                "Helicity cache PDF sidecars require an asymmetric Hessian set"
+            )
+        n_eig = sum(n.startswith("pdf_eig") for n in backend.param_names)
+        if args.pdfvars_name:
+            if 2 * n_eig + 1 != info["entries"] and not args.allow_partial_cache:
+                raise ValueError(
+                    "Incomplete PDF eigenvector set; only allowed for explicit partial-cache validation"
+                )
+            points = OrderedDict(pdf0={})
+            for eig in range(n_eig):
+                points[f"pdf{2*eig+1}"] = {f"pdf_eig{eig}": 1.0}
+                points[f"pdf{2*eig+2}"] = {f"pdf_eig{eig}": -1.0}
+            families.append((args.pdfvars_name, points))
+        if args.pdfas_name:
+            step = int(info["alphasRange"]) / 1000.0
+            values = [as_cen, round(as_cen - step, 6), round(as_cen + step, 6)]
+            points = OrderedDict(
+                (
+                    f"pdf{info['lha_name']}_as_{round(v*1000):04d}",
+                    {} if i == 0 else {"alphas": v},
+                )
+                for i, v in enumerate(values)
+            )
+            families.append((args.pdfas_name, points))
+
+    def helicity_name(name):
+        if "Helicity" in name:
+            return name
+        for suffix in ("_pdfvars", "_pdfas"):
+            if name.endswith(suffix):
+                return name[: -len(suffix)] + "Helicity" + suffix
+        return name + "Helicity"
+
+    names = [helicity_name(name) for name, _ in families]
+    if len(set(names)) != len(names):
+        raise ValueError("Correction output names must be distinct")
+    args.outpath.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        if (args.outpath / f"{name}_Corr{label}.pkl.lz4").exists():
+            raise ValueError(f"Refusing to overwrite {name}_Corr{label}")
+    metadata = {
+        "helicity_cache": {
+            "config": cfg,
+            "anchor": base.tolist(),
+            "param_names": backend.param_names,
+            "np_overrides": overrides,
+            "native_only_anchor_parameters": native_only,
+        },
+        "conversion": {
+            "minnlo": str(args.minnlo.resolve()),
+            "groups": str(args.groups.resolve()),
+            "groups_sha256": hc.sha256(args.groups),
+            "group_meta": group_meta,
+            "cache": [str(p.resolve()) for p in [args.cache, *args.cache_shards]],
+            "conf": str(args.conf.resolve()),
+            "min_mass": min_mass,
+            "validation_only": args.allow_partial_cache,
+            "rapidity_factor": backend.rapidity_factor,
+            "cache_manifests": getattr(backend, "manifests", []),
+            "fo_config": getattr(backend, "fo_config", {}),
+        },
+    }
+    mapping = {}
+    for name, (_, points) in zip(names, families):
+        target, covered, variations = hc.evaluate_variations(
+            backend, reference, base, points
+        )
+        corr, audit = hc.grouped_tensor(
+            reference,
+            target,
+            groups,
+            status,
+            list(points),
+            min_mass=min_mass,
+            covered=covered,
+            allow_partial=args.allow_partial_cache,
+        )
+        outfile = args.outpath / f"{name}_Corr{label}.pkl.lz4"
+        payload = {
+            theory_corrections.get_corr_name(name): corr,
+            "minnlo_ref_hist": reference,
+            "fine_target_cross_sections": target,
+            "grouped_cross_sections": audit,
+            "correction_metadata": dict(
+                hc.WEIGHT_METADATA,
+                sample_family=args.sample_family,
+                validation_only=args.allow_partial_cache,
+            ),
+            "variation_points": variations,
+        }
+        output_tools.write_lz4_pkl_output(
+            str(outfile), label, payload, common.base_dir, args, metadata
+        )
+        mapping[name] = {
+            "file": str(outfile),
+            "variations": variations,
+            "group_status": {
+                str(k): int(v)
+                for k, v in zip(*np.unique(audit["reason"], return_counts=True))
+            },
+        }
+    (args.outpath / f"cache_to_theorycorr_helicity_{label}_mapping.json").write_text(
+        json.dumps(mapping, indent=2) + "\n"
+    )
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--cache", required=True, type=pathlib.Path)
+    parser.add_argument(
+        "--helicity",
+        action="store_true",
+        help="Build grouped Z helicity corrections; scalar UL remains the default.",
+    )
+    parser.add_argument(
+        "--cache-shards",
+        nargs="*",
+        type=pathlib.Path,
+        default=[],
+        help="Additional helicity cache shards.",
+    )
+    parser.add_argument(
+        "--groups",
+        type=pathlib.Path,
+        help="Adaptive group-map v2 NPZ (required for --helicity).",
+    )
+    parser.add_argument("--sample-family", choices=["mumu", "tautau"], default="mumu")
+    parser.add_argument(
+        "--allow-partial-cache",
+        action="store_true",
+        help="Validation only: identity for wholly uncovered groups; partial groups still fail.",
+    )
+    parser.add_argument(
+        "--central-only",
+        action="store_true",
+        help="Helicity validation: omit non-PDF variations.",
+    )
     parser.add_argument("--conf", required=True, type=pathlib.Path)
     parser.add_argument("--minnlo", required=True, type=pathlib.Path)
     parser.add_argument(
@@ -658,12 +874,30 @@ def main() -> int:
         "derived from scetlib_ad.params, and an unusable key is refused with "
         "the list this cache allows.",
     )
-    parser.add_argument("--threads", type=int, default=300)
+    parser.add_argument(
+        "--threads",
+        type=int,
+        default=None,
+        help="Worker threads (default: scalar 300, helicity 2).",
+    )
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
+    if args.threads is None:
+        args.threads = 2 if args.helicity else 300
     if args.dry_run:
         print(json.dumps(vars(args), indent=2, default=str))
         return 0
+
+    if args.helicity:
+        return helicity_main(args)
+    if (
+        args.cache_shards
+        or args.groups
+        or args.allow_partial_cache
+        or args.central_only
+        or args.sample_family != "mumu"
+    ):
+        parser.error("helicity-specific options require --helicity")
 
     if args.minnloStyle == "production" and (args.pdfvars_name or args.pdfas_name):
         raise SystemExit(
