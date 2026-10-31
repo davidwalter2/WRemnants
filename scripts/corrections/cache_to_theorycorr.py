@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
-"""Convert one absolute SCETlib-AD cache into three WRemnants corrections.
+"""Convert SCETlib-AD caches into WRemnants theory corrections.
 
-The cache supplies the numerator directly.  The response-grid MiNNLO file
+The default scalar route is described below. With --helicity, bin-sharded hcp1
+bundles instead use one nominal-weight reference for every variation and the
+helicity tensor contract; see README_cache_helicity.md.
+
+The scalar cache supplies the numerator directly.  The response-grid MiNNLO file
 supplies the matching central, PDF-member, and alphaS-member denominators.
 No legacy correction enters the numerical construction.
 

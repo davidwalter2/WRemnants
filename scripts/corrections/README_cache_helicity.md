@@ -111,3 +111,6 @@ alternate group UL. In the hcp1 tiny bundle the inherited `lambda4_nu-0.5`
 variation produces negative matched UL in its low-pT bin. Export and numerical
 closure do not establish that this far-from-anchor variation is physically
 valid; it needs a fresh prediction check before production use.
+
+Identity in these metadata-bearing files is relative to the generator-nominal
+baseline: `central_pdf_weight` is divided out in fallback cells as well.
