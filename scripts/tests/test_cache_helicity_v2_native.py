@@ -34,6 +34,8 @@ points = OrderedDict(
 )
 tnp = next(n for n in b.param_names if n.startswith("tnp_"))
 points["TNP"] = {tnp: float(b.anchor[b.param_names.index(tnp)] + 1.0)}
+for label in ("NP", "profile", "TNP"):
+    points["PDF+" + label] = {**points["PDF"], **points[label]}
 target, covered, mapping = hc.evaluate_variations(b, reference, b.anchor, points)
 result = check_native_numerator(
     dict(
@@ -52,9 +54,33 @@ np.testing.assert_allclose(
     target[covered][:, fo, 1], target[covered][:, fo, 0], rtol=1e-12, atol=1e-14
 )
 assert np.any(target[covered][:, 5, 1] != target[covered][:, 5, 0])
+scope = b.manifests[0].get("central_fo_ratio_scope")
+strict = (
+    b.manifests[0]["fo_pdf_policy"] == "all-members" or scope == "fo-parameters-only"
+)
+labels = list(points)
+for label in ("NP", "profile", "TNP"):
+    mixed = labels.index("PDF+" + label)
+    if strict:
+        np.testing.assert_allclose(
+            target[covered][:, fo, mixed],
+            target[covered][:, fo, labels.index("PDF")],
+            rtol=1e-12,
+            atol=1e-14,
+        )
+    else:
+        ordinary = labels.index(label)
+        np.testing.assert_allclose(
+            target[covered][:, fo, mixed] / target[covered][:, :1, mixed],
+            target[covered][:, fo, ordinary] / target[covered][:, :1, ordinary],
+            rtol=1e-12,
+            atol=1e-14,
+        )
 result.update(
     points=points,
     fo_pdf_policy=b.manifests[0]["fo_pdf_policy"],
+    central_fo_ratio_scope=scope,
+    mixed_resummation_fo_independence=strict,
     bundles=[str(p) for p in a.bundles],
     np_moves_matched_sigma4=True,
     np_leaves_fo_unchanged=True,
