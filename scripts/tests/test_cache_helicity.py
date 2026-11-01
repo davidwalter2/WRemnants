@@ -66,6 +66,112 @@ class MockBackend:
 
 
 class HelicityTests(unittest.TestCase):
+    def test_matched_endpoint_schema_adapter(self):
+        from wremnants.postprocessing.scetlib_ad.helicity_backend import HelicityBackend
+
+        ref = hist.Hist(
+            hist.axis.Variable([50, 100], name="massVgen"),
+            hist.axis.Variable([0, 1], name="absYVgen"),
+            hist.axis.Variable([0, 0.5, 1], name="ptVgen"),
+            hist.axis.Integer(0, 1, name="chargeVgen", underflow=False, overflow=False),
+            hist.axis.Integer(-1, 8, name="helicity", underflow=False, overflow=False),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            conf = root / "matched.conf"
+            conf.write_text("[QCD]\nalphas_mu0=.118\n")
+            defaults = root / "prod/scetlib_run/defaults.conf"
+            defaults.parent.mkdir(parents=True)
+            defaults.write_text(conf.read_text())
+            paths = [root / "endpoint", root / "donor"]
+            for endpoint, path in zip((True, False), paths):
+                path.mkdir()
+                (path / "READY").touch()
+                (path / "fo.conf").write_text(conf.read_text())
+                manifest = dict(
+                    format=(
+                        "scetlib-helicity-matched-only-v1"
+                        if endpoint
+                        else "scetlib-helicity-bundle-v1"
+                    ),
+                    names=["alphas"],
+                    anchor=[0.118],
+                    components=[] if endpoint else [-2, *range(8)],
+                    n_eig=0,
+                    has_as=True,
+                    member_plan={},
+                    bins=[
+                        [50, 100, 0, 1, 0, 0.5] if endpoint else [50, 100, 0, 1, 0.5, 1]
+                    ],
+                    folded_factor=2.0,
+                    raw_units="pb integrated over positive Y bin",
+                    angular_convention="positive-rapidity Collins-Soper; fold with beam-axis reversal",
+                    files_sha256={
+                        "matched.conf": hc.sha256(conf),
+                        "fo.conf": hc.sha256(conf),
+                    },
+                )
+                (path / "manifest.json").write_text(json.dumps(manifest))
+
+            class Native:
+                def __init__(self, path, threads):
+                    m = json.loads((path / "manifest.json").read_text())
+                    self.bins = np.asarray(m["bins"])
+                    self.names = m["names"]
+                    self.anchor = np.array(m["anchor"])
+                    self.endpoint = m["components"] == []
+                    self.setup = SimpleNamespace(
+                        sing=SimpleNamespace(gradient_central=lambda: self.anchor)
+                    )
+
+                def evaluate(self, point, folded=False):
+                    factor = 2 if folded else 1
+                    if self.endpoint:
+                        return dict(value=np.array([3.0 * point[0]]) * factor)
+                    values = np.zeros((1, 10))
+                    values[0, :3] = [100.0, 2.0, point[0]]
+                    return dict(
+                        value=values * factor,
+                        labels=[
+                            "sigma_UL_matched",
+                            "sigma_UL_FO",
+                            *[f"sigma_{i}" for i in range(8)],
+                        ],
+                    )
+
+            module = SimpleNamespace(
+                HelicityCache=Native,
+                MatchedEndpointCache=Native,
+                scetlib_setup=SimpleNamespace(repo_root=lambda: root),
+            )
+            with patch.dict("sys.modules", {"helicity_cache": module}):
+                backend = HelicityBackend(conf, paths, threads=1)
+                points = OrderedDict(central={}, alphas={"alphas": 0.120})
+                target, covered, mapping = hc.evaluate_variations(
+                    backend, ref, backend.anchor, points
+                )
+                np.testing.assert_allclose(
+                    target[0, 0, 0, 0, 0], [6 * 0.118, 6 * 0.120]
+                )
+                np.testing.assert_allclose(
+                    target[0, 0, 0, 0, 1] / target[0, 0, 0, 0, 0],
+                    [0.118 / 2, 0.120 / 2],
+                )
+                from scripts.tests.validate_cache_helicity import check_native_numerator
+
+                result = check_native_numerator(
+                    dict(
+                        fine_target_cross_sections=target,
+                        target_evaluated=covered,
+                        grouped_cross_sections=dict(covered=covered),
+                        variation_points=mapping,
+                    ),
+                    ref,
+                    paths,
+                    1,
+                )
+                self.assertLess(result["max_error_over_target_UL"], 1e-14)
+
     def test_first_bin_donor_all_variations_across_shards(self):
         ref = hist.Hist(
             hist.axis.Variable([50, 100], name="massVgen"),
