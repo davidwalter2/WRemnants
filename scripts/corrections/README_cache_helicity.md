@@ -94,9 +94,25 @@ python scripts/tests/validate_cache_helicity.py \
 `--native-bundles` independently compares every stored fine-grid numerator to
 the producer's public **folded** output, without using the converter's adapter
 or its folding/mapping code. Repeat for the PDF/alphaS files and `CorrZtautau`.
-The zero-edge pT bins are currently unsupported by hcp1's full-FO API; full-grid
-production must resolve that upstream endpoint prescription. Missing bins stay
-an error in production mode.
+For the [0,0.5] GeV bin, the authorized hcp2 prescription copies **A_i only**
+from [0.5,1] GeV at the same mass and |Y|, independently for every variation.
+The matched UL is the first bin's own integral. A READY
+`scetlib-helicity-matched-only-v1` endpoint shard can be included alongside
+ordinary bundles. It has no FO component files; SCETlib's
+`MatchedEndpointCache` reads its matched content. Both endpoint and donor must
+exist with compatible configs, registries and member plans. Donor shards can
+arrive in either order. Missing donors, zero FO denominators, and missing
+matched integrals are errors; no matched spectrum is borrowed.
+
+The payload records `first_pt_bin_fo_proxy` (exact fine-cell donor map), and
+`correction_metadata.first_pt_bin_fo`. This is an approximation, not an NNLO
+cumulant result. The explicit `kinematically_empty_mask` uses
+`s + Qlo^2 - 2 sqrt(s) sqrt(Qlo^2+qTlo^2) cosh(Ylo) < 0` at 13 TeV: 33 cells
+on the mass>=10 grid. These cells remain identity even in a group containing
+nonempty cells; they contribute to neither group sum and require no cache.
+The group audit also stores this mask. Missing other bins remain an error in
+production mode. The 464 endpoint IDs are a grid property, not a claim that
+464 matched endpoint caches have been built.
 
 `fine_target_cross_sections` stores evaluated targets only in supported passing
 cells; `target_evaluated` identifies them. Other entries are placeholders, not

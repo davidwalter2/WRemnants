@@ -15,6 +15,35 @@ STATUS = {"pass": 0, "empty": 1, "outside": 2, "fail": 3}
 WEIGHT_METADATA = {"schema_version": 1, "denominator_weight": "generator_nominal"}
 
 
+def kinematic_empty_mask(reference, ecm=13000.0):
+    """No recoil phase space anywhere in the cell, using its lower edges."""
+    q = np.asarray(reference.axes["massVgen"].edges[:-1])[:, None, None, None]
+    y = np.asarray(reference.axes["absYVgen"].edges[:-1])[None, :, None, None]
+    pt = np.asarray(reference.axes["ptVgen"].edges[:-1])[None, None, :, None]
+    return np.broadcast_to(
+        (q >= 10) & (ecm**2 + q**2 - 2 * ecm * np.hypot(q, pt) * np.cosh(y) < 0),
+        reference.values().shape[:-1],
+    ).copy()
+
+
+def first_bin_proxy_metadata(reference, covered, active):
+    """Explicit fine-cell donor map; the matched UL always stays in its own bin."""
+    edges = np.asarray(reference.axes["ptVgen"].edges)
+    pairs = []
+    if len(edges) >= 3 and np.array_equal(edges[:3], [0, 0.5, 1]):
+        for cell in np.argwhere(covered & active):
+            if cell[2] == 0:
+                donor = cell.copy()
+                donor[2] = 1
+                pairs.append(dict(target=cell.tolist(), donor=donor.tolist()))
+    return dict(
+        prescription="Ai_FO[0,0.5]=Ai_FO[0.5,1] at the same mass and absY",
+        all_variations=True,
+        matched_UL="own first-bin integral",
+        cells=pairs,
+    )
+
+
 def sha256(path):
     with open(path, "rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -159,6 +188,7 @@ def grouped_tensor(
     if np.any((edges[:-1] < min_mass) & (edges[1:] > min_mass)):
         raise ValueError("Support boundary straddles a mass bin")
     supported = np.broadcast_to((edges[:-1] >= min_mass)[:, None, None, None], shape)
+    empty = kinematic_empty_mask(reference)
     result = hist.Hist(
         *reference.axes,
         hist.axis.Boolean(name="corr"),
@@ -181,7 +211,12 @@ def grouped_tensor(
             raise ValueError(f"Group {group} mixes rapidity or charge bins")
         code = int(status.ravel()[mask][0])
         reason = "pass"
-        if code != STATUS["pass"]:
+        # Mask before sums and coverage: empty cells remain identity even when
+        # their statistical group also contains supported nonempty cells.
+        mask = mask[~empty.ravel()[mask]]
+        if not len(mask):
+            reason = "kinematically_empty"
+        elif code != STATUS["pass"]:
             reason = next(k for k, v in STATUS.items() if v == code)
         elif not supported.ravel()[mask].any():
             reason = "below_support"
@@ -217,85 +252,86 @@ def grouped_tensor(
         "status": status,
         "covered": covered,
         "nonpositive_target_ul": np.array(nonpositive),
+        "kinematically_empty": empty,
     }
     return result, audit
 
 
 def evaluate_variations(backend, reference, base, points, active=None):
-    """Replay full matched vectors, but vary FO only for scales/PDF/alphaS.
+    """Stream native shards, then form ratios with explicit first-bin donors.
 
-    Only active cells need a defined FO ratio. Empty/outside/below-support
-    cells can have zero FO UL and are not divided. Signed fine-bin matched UL
-    is allowed; positivity is checked after group aggregation.
-
-    Backend protocol: bins (n,6), param_names, anchor, rapidity_factor,
-    matched(point)->(n,), fixed_order(point)->(n,9). Shard assembly belongs
-    to the backend; numerical construction is independently mock-testable.
+    Retain only small evaluated arrays across shards. Native rule objects are
+    released before loading the next shard. Donors may arrive in either order.
+    No first-bin matched UL is borrowed or inferred from its neighbor.
     """
-    if hasattr(backend, "iter_shards"):
-        # Load one shard at a time and evaluate all variations while it is hot.
-        # Keeping every compressed rule in memory is prohibitive on full grids.
-        target = np.zeros(reference.values().shape + (len(points),))
-        covered = np.zeros(reference.values().shape[:-1], dtype=bool)
-        mapping = None
-        for shard in backend.iter_shards():
-            values, present, shard_mapping = evaluate_variations(
-                shard, reference, base, points, active=active
-            )
-            if np.any(covered & present):
-                raise ValueError("Duplicate cache cells across shards")
-            if mapping is not None and mapping != shard_mapping:
-                raise ValueError("Shard parameter points disagree")
-            target[present] = values[present]
-            covered |= present
-            mapping = shard_mapping
-            del shard
-        if mapping is None:
-            raise ValueError("No cache shards")
-        return target, covered, mapping
-    indices = grid_indices(backend.bins, reference)
-    use = np.array(
-        [True if active is None else bool(active[cell]) for cell in indices], dtype=bool
+    shape = reference.values().shape[:-1]
+    matched = np.zeros(shape + (len(points),))
+    fo = np.zeros(shape + (9, len(points)))
+    covered = np.zeros(shape, dtype=bool)
+    active = (
+        np.ones(shape, dtype=bool) if active is None else np.array(active, copy=True)
     )
-    selected_indices = [cell for cell, keep in zip(indices, use) if keep]
+    active &= ~kinematic_empty_mask(reference)
+    mapping = None
+    shards = (
+        backend.iter_shards() if hasattr(backend, "iter_shards") else iter([backend])
+    )
+    for shard in shards:
+        indices = grid_indices(shard.bins, reference)
+        if any(covered[cell] for cell in indices):
+            raise ValueError("Duplicate cache cells across shards")
+        shard_mapping = []
+        fo_cache = {}
+        for var, (label, changes) in enumerate(points.items()):
+            point = np.array(base, copy=True)
+            fo_point = np.array(shard.anchor, copy=True)
+            for name, value in changes.items():
+                if name not in shard.param_names:
+                    raise ValueError(f"Cache lacks required parameter {name}")
+                point[shard.param_names.index(name)] = value
+            for pos, name in enumerate(shard.param_names):
+                if name in (
+                    "alphas",
+                    "scale_kappa_R",
+                    "scale_kappa_F",
+                ) or name.startswith("pdf_eig"):
+                    fo_point[pos] = point[pos]
+            key = fo_point.tobytes()
+            if key not in fo_cache:
+                fo_cache[key] = np.asarray(shard.fixed_order(fo_point))
+            m = np.asarray(shard.matched(point))
+            f = fo_cache[key]
+            if m.shape != (len(indices),) or f.shape != (len(indices), 9):
+                raise ValueError("Backend result does not match its bin list")
+            for i, cell in enumerate(indices):
+                matched[cell + (var,)] = m[i] * shard.rapidity_factor
+                fo[cell + (slice(None), var)] = f[i]
+            shard_mapping.append(
+                dict(
+                    index=var,
+                    label=label,
+                    parameters=changes,
+                    matched_point=point.tolist(),
+                    fo_point=fo_point.tolist(),
+                )
+            )
+        if mapping is not None and mapping != shard_mapping:
+            raise ValueError("Shard parameter points disagree")
+        mapping = shard_mapping
+        for cell in indices:
+            covered[cell] = True
+        del shard
+    if mapping is None:
+        raise ValueError("No cache shards")
+    proxy = first_bin_proxy_metadata(reference, covered, active)
+    for pair in proxy["cells"]:
+        cell, donor = tuple(pair["target"]), tuple(pair["donor"])
+        if not covered[donor]:
+            raise ValueError(f"First-bin FO proxy requires covered donor {donor}")
+        fo[cell] = fo[donor]
+    use = active & covered
     target = np.zeros(reference.values().shape + (len(points),))
-    covered = np.zeros(reference.values().shape[:-1], dtype=bool)
-    for index in indices:
-        covered[index] = True
-    mapping = []
-    fo_central = np.array(backend.anchor, copy=True)
-    fo_cache = {}
-    for var, (label, changes) in enumerate(points.items()):
-        point = np.array(base, copy=True)
-        fo_point = fo_central.copy()
-        for name, value in changes.items():
-            if name not in backend.param_names:
-                raise ValueError(f"Cache lacks required parameter {name}")
-            pos = backend.param_names.index(name)
-            point[pos] = value
-        for pos, name in enumerate(backend.param_names):
-            if name in ("alphas", "scale_kappa_R", "scale_kappa_F") or name.startswith(
-                "pdf_eig"
-            ):
-                fo_point[pos] = point[pos]
-        key = fo_point.tobytes()
-        if key not in fo_cache:
-            fo_cache[key] = backend.fixed_order(fo_point)
-        values = matched_helicities(
-            np.asarray(backend.matched(point))[use], np.asarray(fo_cache[key])[use]
-        )
-        values *= backend.rapidity_factor
-        if values.shape != (len(selected_indices), 9):
-            raise ValueError("Backend result does not match its bin list")
-        for cell, value in zip(selected_indices, values):
-            target[cell + (slice(None), var)] = value
-        mapping.append(
-            {
-                "index": var,
-                "label": label,
-                "parameters": changes,
-                "matched_point": point.tolist(),
-                "fo_point": fo_point.tolist(),
-            }
-        )
+    # matched_helicities expects helicity last, while output keeps vars last.
+    values = matched_helicities(matched[use], np.moveaxis(fo[use], -1, -2))
+    target[use] = np.moveaxis(values, -1, -2)
     return target, covered, mapping

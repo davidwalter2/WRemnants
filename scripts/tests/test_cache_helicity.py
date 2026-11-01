@@ -66,6 +66,90 @@ class MockBackend:
 
 
 class HelicityTests(unittest.TestCase):
+    def test_first_bin_donor_all_variations_across_shards(self):
+        ref = hist.Hist(
+            hist.axis.Variable([50, 100], name="massVgen"),
+            hist.axis.Variable([0, 1], name="absYVgen"),
+            hist.axis.Variable([0, 0.5, 1], name="ptVgen"),
+            hist.axis.Integer(0, 1, name="chargeVgen", underflow=False, overflow=False),
+            hist.axis.Integer(-1, 8, name="helicity", underflow=False, overflow=False),
+        )
+        base = np.array([1.0, 0.118, 0.0, 0.0])
+        names = ["scale_kappa_R", "alphas", "pdf_eig0", "np_eff_lambda2"]
+        points = OrderedDict(
+            central={},
+            scale={"scale_kappa_R": 2.0},
+            pdf={"pdf_eig0": 1.0},
+            alphas={"alphas": 0.120},
+            np={"np_eff_lambda2": 1.0},
+        )
+
+        def donor_fo(p):
+            a = p[0] + 100 * p[1] + p[2]
+            return np.array([[2.0, a, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]])
+
+        endpoint = SimpleNamespace(
+            bins=np.array([[50, 100, 0, 1, 0, 0.5]]),
+            param_names=names,
+            anchor=base,
+            rapidity_factor=2.0,
+            matched=lambda p: np.array([3.0 * (1 + p[3])]),
+            fixed_order=lambda p: np.full((1, 9), np.nan),
+        )
+        donor = SimpleNamespace(
+            bins=np.array([[50, 100, 0, 1, 0.5, 1]]),
+            param_names=names,
+            anchor=base,
+            rapidity_factor=2.0,
+            matched=lambda p: np.array([100.0]),
+            fixed_order=donor_fo,
+        )
+        for shards in ([endpoint, donor], [donor, endpoint]):
+            backend = SimpleNamespace(iter_shards=lambda: iter(shards))
+            target, covered, _ = hc.evaluate_variations(backend, ref, base, points)
+            expected = np.array([12.8, 13.8, 13.8, 13.0, 12.8]) / 2
+            np.testing.assert_allclose(
+                target[0, 0, 0, 0, 1] / target[0, 0, 0, 0, 0], expected
+            )
+            np.testing.assert_array_equal(target[0, 0, 0, 0, 0], [6, 6, 6, 6, 12])
+            meta = hc.first_bin_proxy_metadata(ref, covered, np.ones_like(covered))
+            self.assertEqual(
+                meta["cells"], [dict(target=[0, 0, 0, 0], donor=[0, 0, 1, 0])]
+            )
+        with self.assertRaisesRegex(ValueError, "requires covered donor"):
+            hc.evaluate_variations(endpoint, ref, base, points)
+        donor.fixed_order = lambda p: np.zeros((1, 9))
+        with self.assertRaisesRegex(ValueError, "Zero FO"):
+            hc.evaluate_variations(
+                SimpleNamespace(iter_shards=lambda: iter([endpoint, donor])),
+                ref,
+                base,
+                points,
+            )
+
+    def test_kinematic_mask_before_grouping(self):
+        ref = hist.Hist(
+            hist.axis.Variable([90, 100], name="massVgen"),
+            hist.axis.Variable([4, 5], name="absYVgen"),
+            hist.axis.Variable([0, 300, 13000], name="ptVgen"),
+            hist.axis.Integer(0, 1, name="chargeVgen", underflow=False, overflow=False),
+            hist.axis.Integer(-1, 8, name="helicity", underflow=False, overflow=False),
+        )
+        ref.values()[..., 0] = 10
+        labels = np.zeros((1, 1, 2, 1), dtype=int)
+        target = ref.values()[..., None] * 2
+        # Huge dummy in the empty cell must not enter the shared group sum.
+        target[0, 0, 1, 0, 0, 0] = 1e9
+        covered = np.array([[[[True], [False]]]])
+        result, audit = hc.grouped_tensor(
+            ref, target, labels, np.zeros_like(labels), ["central"], covered=covered
+        )
+        self.assertEqual(int(audit["kinematically_empty"].sum()), 1)
+        self.assertEqual(result.values()[0, 0, 0, 0, 0, 1, 0], 2)
+        self.assertEqual(result.values()[0, 0, 1, 0, 0, 1, 0], 1)
+        self.assertEqual(audit["reference"][0, 0], 10)
+        self.assertEqual(audit["target"][0, 0, 0], 20)
+
     def test_aggregation_tensor_and_identity(self):
         ref, labels, status, target = fixture()
         corr, audit = hc.grouped_tensor(ref, target, labels, status, ["central", "v1"])

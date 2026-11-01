@@ -36,9 +36,10 @@ class HelicityBackend:
             if not (path / "READY").is_file():
                 raise ValueError(f"Helicity bundle is not READY: {path}")
             manifest = json.loads((path / "manifest.json").read_text())
-            if manifest.get("format") != "scetlib-helicity-bundle-v1":
+            endpoint = manifest.get("format") == "scetlib-helicity-matched-only-v1"
+            if manifest.get("format") != "scetlib-helicity-bundle-v1" and not endpoint:
                 raise ValueError(f"Unsupported helicity bundle: {path}")
-            if manifest.get("components") != [-2, *range(8)]:
+            if manifest.get("components") != ([] if endpoint else [-2, *range(8)]):
                 raise ValueError(
                     "Cache does not contain all nine ordered FO components"
                 )
@@ -60,7 +61,6 @@ class HelicityBackend:
             for key in (
                 "names",
                 "anchor",
-                "components",
                 "n_eig",
                 "has_as",
                 "member_plan",
@@ -108,7 +108,13 @@ class HelicityBackend:
     def iter_shards(self):
         for path, manifest in zip(self.paths, self.manifests):
             print(f"Loading helicity shard {path}", flush=True)
-            native = self.native_module.HelicityCache(path, threads=self.threads)
+            endpoint = manifest["format"] == "scetlib-helicity-matched-only-v1"
+            loader = (
+                self.native_module.MatchedEndpointCache
+                if endpoint
+                else self.native_module.HelicityCache
+            )
+            native = loader(path, threads=self.threads)
             if list(native.names) != self.param_names or not np.array_equal(
                 native.anchor, self.anchor
             ):
@@ -122,7 +128,9 @@ class HelicityBackend:
                 )
             if not np.array_equal(native.bins, np.asarray(manifest["bins"])):
                 raise ValueError("Loaded cache bins differ from manifest")
-            shard = _Shard(native, self.rapidity_factor)
+            shard = (_EndpointShard if endpoint else _Shard)(
+                native, self.rapidity_factor
+            )
             yield shard
             # Native calculation/rule buffers must be released before loading
             # the next shard, including the last evaluation's small numpy arrays.
@@ -163,3 +171,12 @@ class _Shard:
 
     def fixed_order(self, point):
         return self._evaluate(point)[:, 1:]
+
+
+class _EndpointShard(_Shard):
+    def matched(self, point):
+        return self.native.evaluate(point, folded=False)["value"]
+
+    def fixed_order(self, point):
+        # Undefined placeholder, replaced by the required donor before ratios.
+        return np.full((len(self.bins), 9), np.nan)

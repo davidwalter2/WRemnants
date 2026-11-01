@@ -748,6 +748,8 @@ def helicity_main(args, backend=None):
     active = (status == hc.STATUS["pass"]) & (
         reference.axes["massVgen"].edges[:-1] >= min_mass
     )[:, None, None, None]
+    kinematic_empty = hc.kinematic_empty_mask(reference)
+    active &= ~kinematic_empty
     for name, (_, points) in zip(names, families):
         target, covered, variations = hc.evaluate_variations(
             backend, reference, base, points, active=active
@@ -768,11 +770,17 @@ def helicity_main(args, backend=None):
             "minnlo_ref_hist": reference,
             "fine_target_cross_sections": target,
             "target_evaluated": active & covered,
+            "kinematically_empty_mask": kinematic_empty,
+            "first_pt_bin_fo_proxy": hc.first_bin_proxy_metadata(
+                reference, covered, active
+            ),
             "grouped_cross_sections": audit,
             "correction_metadata": dict(
                 hc.WEIGHT_METADATA,
                 sample_family=args.sample_family,
                 validation_only=args.allow_partial_cache,
+                first_pt_bin_fo="same-variation Ai from [0.5,1] GeV at same mass and absY",
+                kinematic_empty_ecm_GeV=13000.0,
             ),
             "variation_points": variations,
         }

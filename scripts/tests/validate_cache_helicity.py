@@ -21,15 +21,25 @@ def check_native_numerator(payload, histogram, bundles, threads):
     This does not reuse the converter adapter, its raw-Y factor, or its grid
     mapper. It checks every exported fine-grid helicity and variation.
     """
-    from helicity_cache import HelicityCache
+    from pathlib import Path
+
+    import helicity_cache
 
     if not 1 <= threads <= 64:
         raise ValueError("native threads must be 1..64")
     fine = payload["fine_target_cross_sections"]
     seen = np.zeros(fine.shape[:4], dtype=bool)
-    maximum = 0.0
+    matched = np.zeros(fine.shape[:4] + (fine.shape[-1],))
+    ratios = np.full(fine.shape, np.nan)
     for bundle in bundles:
-        cache = HelicityCache(bundle, threads=threads)
+        manifest = json.loads((Path(bundle) / "manifest.json").read_text())
+        endpoint = manifest["format"] == "scetlib-helicity-matched-only-v1"
+        loader = (
+            helicity_cache.MatchedEndpointCache
+            if endpoint
+            else helicity_cache.HelicityCache
+        )
+        cache = loader(bundle, threads=threads)
         cells = []
         for row in cache.bins:
             cell = tuple(
@@ -40,30 +50,45 @@ def check_native_numerator(payload, histogram, bundles, threads):
                 raise AssertionError("Duplicate native cache bin")
             seen[cell] = True
             cells.append(cell)
-        use = np.array([payload["target_evaluated"][cell] for cell in cells])
         for variation in payload["variation_points"]:
             with np.errstate(divide="ignore", invalid="ignore"):
                 result = cache.evaluate(
                     np.array(variation["matched_point"]), folded=True
                 )
-            expected = np.column_stack([result["value"][:, 0], result["sigma_i"]])
-            actual = np.array(
-                [fine[cell + (slice(None), variation["index"])] for cell in cells]
-            )
-            actual, expected = actual[use], expected[use]
-            if len(expected):
-                delta = np.abs(actual - expected)
-                maximum = max(
-                    maximum,
-                    float(
-                        (
-                            delta
-                            / np.maximum(np.abs(expected[:, :1]), np.finfo(float).tiny)
-                        ).max()
-                    ),
+                if not endpoint:
+                    fo = cache.evaluate(np.array(variation["fo_point"]), folded=True)[
+                        "value"
+                    ][:, 1:]
+                    ai = fo / fo[:, :1]
+            for i, cell in enumerate(cells):
+                matched[cell + (variation["index"],)] = (
+                    result["value"][i] if endpoint else result["value"][i, 0]
                 )
-                np.testing.assert_allclose(actual, expected, rtol=5e-12, atol=1e-12)
+                if not endpoint:
+                    ratios[cell + (slice(None), variation["index"])] = ai[i]
         del cache
+    use = payload["target_evaluated"]
+    if np.array_equal(histogram.axes[2].edges[:3], [0, 0.5, 1]):
+        for row in np.argwhere(use):
+            if row[2] == 0:
+                donor = row.copy()
+                donor[2] = 1
+                if not seen[tuple(donor)]:
+                    raise AssertionError("Missing independent FO donor")
+                ratios[tuple(row)] = ratios[tuple(donor)]
+    expected = matched[use][:, None, :] * ratios[use]
+    actual = fine[use]
+    np.testing.assert_allclose(actual, expected, rtol=5e-12, atol=1e-12)
+    maximum = (
+        float(
+            np.max(
+                np.abs(actual - expected)
+                / np.maximum(np.abs(expected[:, :1, :]), np.finfo(float).tiny)
+            )
+        )
+        if len(expected)
+        else 0.0
+    )
     np.testing.assert_array_equal(seen, payload["grouped_cross_sections"]["covered"])
     return {"bins": int(seen.sum()), "max_error_over_target_UL": maximum}
 
@@ -87,6 +112,17 @@ def cpp_closure(path, label, generator):
         raise AssertionError("No supported groups for C++ closure")
     ids, first = np.unique(audit["labels"], return_index=True)
     np.testing.assert_array_equal(ids, audit["group_ids"])
+    empty = audit.get("kinematically_empty", np.zeros_like(audit["labels"], dtype=bool))
+    first = np.array(
+        [
+            (
+                np.flatnonzero((audit["labels"] == group) & ~empty)[0]
+                if audit["reason"][i] == "pass"
+                else first[i]
+            )
+            for i, group in enumerate(ids)
+        ]
+    )
     cells = np.unravel_index(first[selected], audit["labels"].shape)
     c, cw = np.polynomial.legendre.leggauss(8)
     c, p = np.meshgrid(c, np.arange(16) * (2 * np.pi / 16), indexing="ij")
@@ -204,7 +240,13 @@ def closure(path, label, generator, native_bundles=None, native_threads=2):
         select = select[audit["reason"][select] == "pass"]
         if not len(select):
             continue
-        coeff = flat[order[starts[select]]]
+        empty = audit.get(
+            "kinematically_empty", np.zeros_like(labels, dtype=bool)
+        ).ravel()
+        selected_cells = [
+            next(i for i in order[starts[g] : ends[g]] if not empty[i]) for g in select
+        ]
+        coeff = flat[selected_cells]
         d = audit["reference"][select]
         target = audit["target"][select]
         denominator = np.einsum("ah,ghv->gav", f, coeff[:, :, 0, :])
@@ -229,6 +271,14 @@ def closure(path, label, generator, native_bundles=None, native_threads=2):
     fine_target = payload["fine_target_cross_sections"].reshape(-1, 9, nvar)
     for i, reason in enumerate(audit["reason"]):
         cells = order[starts[i] : ends[i]]
+        empty = audit.get(
+            "kinematically_empty", np.zeros_like(labels, dtype=bool)
+        ).ravel()
+        masked = cells[empty[cells]]
+        np.testing.assert_array_equal(
+            flat[masked], np.broadcast_to(identity, flat[masked].shape)
+        )
+        cells = cells[~empty[cells]]
         np.testing.assert_allclose(
             fine_reference[cells].sum(axis=0), audit["reference"][i], atol=0, rtol=0
         )
