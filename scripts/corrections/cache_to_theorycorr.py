@@ -773,7 +773,7 @@ def helicity_main(args, backend=None):
             "kinematically_empty_mask": kinematic_empty,
             "first_pt_bin_fo_proxy": (
                 hc.first_bin_proxy_metadata(reference, covered, active)
-                if not backend.lp_matched
+                if not getattr(backend, "lp_matched", False)
                 else {"cells": [], "policy": "LP v2: own-bin components"}
             ),
             "grouped_cross_sections": audit,
@@ -783,13 +783,17 @@ def helicity_main(args, backend=None):
                 validation_only=args.allow_partial_cache,
                 first_pt_bin_fo=(
                     "LP v2: own-bin FO with matched nonsingular cutoff"
-                    if backend.lp_matched
+                    if getattr(backend, "lp_matched", False)
                     else "same-variation Ai from [0.5,1] GeV at same mass and absY"
                 ),
                 helicity_prediction=(
-                    "LP matched v2" if backend.lp_matched else "FO ratios v1"
+                    "LP matched v2"
+                    if getattr(backend, "lp_matched", False)
+                    else "FO ratios v1"
                 ),
-                fo_pdf_policy=backend.manifests[0].get("fo_pdf_policy", "all-members"),
+                fo_pdf_policy=getattr(backend, "manifests", [{}])[0].get(
+                    "fo_pdf_policy", "all-members"
+                ),
                 kinematic_empty_ecm_GeV=13000.0,
             ),
             "variation_points": variations,

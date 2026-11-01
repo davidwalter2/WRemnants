@@ -25,6 +25,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--references", type=pathlib.Path, required=True)
     parser.add_argument("--output", type=pathlib.Path, required=True)
+    parser.add_argument("--lp-v2", action="store_true")
     options = parser.parse_args()
     root = pathlib.Path(__file__).resolve().parents[2]
     converter = import_file(
@@ -68,6 +69,10 @@ if __name__ == "__main__":
             param_names = ["alphas", "pdf_eig0", "pdf_eig1"]
             anchor = np.array([0.118, 0.0, 0.0])
             rapidity_factor = 2.0
+            lp_matched = options.lp_v2
+
+            def helicities(self, p):
+                return self.matched(p)[:, None] * self.fixed_order(p)
 
             def matched(self, p):
                 return (
