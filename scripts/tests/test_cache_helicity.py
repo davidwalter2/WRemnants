@@ -575,6 +575,29 @@ class HelicityTests(unittest.TestCase):
                 self.assertLess(checked["max_error_over_target_UL"], 1e-15)
                 with self.assertRaisesRegex(ValueError, "Duplicate"):
                     HelicityBackend(conf, [paths[0], paths[0]])
+                originals = [(p / "manifest.json").read_text() for p in paths]
+                for path, scope in zip(
+                    paths, ("fo-parameters-only", "current-nuisances")
+                ):
+                    m = json.loads((path / "manifest.json").read_text())
+                    m.update(
+                        format="scetlib-helicity-bundle-v2",
+                        fo_pdf_policy="central-ratio-scaled",
+                        central_fo_ratio_scope=scope,
+                    )
+                    (path / "manifest.json").write_text(json.dumps(m))
+                with self.assertRaisesRegex(ValueError, "central_fo_ratio_scope"):
+                    HelicityBackend(conf, paths)
+                m = json.loads((paths[0] / "manifest.json").read_text())
+                del m["central_fo_ratio_scope"]
+                (paths[0] / "manifest.json").write_text(json.dumps(m))
+                normalized = HelicityBackend(conf, paths)
+                self.assertEqual(
+                    normalized.manifests[0]["central_fo_ratio_scope"],
+                    "current-nuisances",
+                )
+                for path, original in zip(paths, originals):
+                    (path / "manifest.json").write_text(original)
                 conf.write_text("[QCD]\nalphas_mu0=.120\n")
                 with self.assertRaisesRegex(ValueError, "--conf"):
                     HelicityBackend(conf, paths)

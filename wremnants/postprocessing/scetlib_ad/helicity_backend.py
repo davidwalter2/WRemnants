@@ -60,6 +60,11 @@ class HelicityBackend:
                 raise ValueError("Unknown cache angular convention")
             if not manifest.get("has_as"):
                 raise ValueError("Bundle lacks required alphaS members")
+            if lp and manifest.get("fo_pdf_policy") == "central-ratio-scaled":
+                scope = manifest.get("central_fo_ratio_scope", "current-nuisances")
+                if scope not in ("fo-parameters-only", "current-nuisances"):
+                    raise ValueError("Unknown central-FO scaling scope")
+                manifest["central_fo_ratio_scope"] = scope
             self.manifests.append(manifest)
         first = self.manifests[0]
         self.lp_matched = first["format"] == "scetlib-helicity-bundle-v2"
@@ -77,6 +82,7 @@ class HelicityBackend:
                 "angular_convention",
                 "fo_pdf_model",
                 "fo_pdf_policy",
+                "central_fo_ratio_scope",
                 "fo_qt_cut",
                 "matched_components",
                 "fo_components",

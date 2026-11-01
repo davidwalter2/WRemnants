@@ -794,6 +794,9 @@ def helicity_main(args, backend=None):
                 fo_pdf_policy=getattr(backend, "manifests", [{}])[0].get(
                     "fo_pdf_policy", "all-members"
                 ),
+                central_fo_ratio_scope=getattr(backend, "manifests", [{}])[0].get(
+                    "central_fo_ratio_scope"
+                ),
                 kinematic_empty_ecm_GeV=13000.0,
             ),
             "variation_points": variations,
