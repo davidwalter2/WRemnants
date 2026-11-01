@@ -31,9 +31,15 @@ def check_native_numerator(payload, histogram, bundles, threads):
     seen = np.zeros(fine.shape[:4], dtype=bool)
     matched = np.zeros(fine.shape[:4] + (fine.shape[-1],))
     ratios = np.full(fine.shape, np.nan)
+    lp_values = np.full(fine.shape, np.nan)
+    lp_mode = None
     for bundle in bundles:
         manifest = json.loads((Path(bundle) / "manifest.json").read_text())
         endpoint = manifest["format"] == "scetlib-helicity-matched-only-v1"
+        lp = manifest["format"] == "scetlib-helicity-bundle-v2"
+        if lp_mode is not None and lp_mode != lp:
+            raise ValueError("Cannot mix v1 and v2 native validation")
+        lp_mode = lp
         loader = (
             helicity_cache.MatchedEndpointCache
             if endpoint
@@ -55,7 +61,7 @@ def check_native_numerator(payload, histogram, bundles, threads):
                 result = cache.evaluate(
                     np.array(variation["matched_point"]), folded=True
                 )
-                if not endpoint:
+                if not endpoint and not lp:
                     fo = cache.evaluate(np.array(variation["fo_point"]), folded=True)[
                         "value"
                     ][:, 1:]
@@ -64,11 +70,15 @@ def check_native_numerator(payload, histogram, bundles, threads):
                 matched[cell + (variation["index"],)] = (
                     result["value"][i] if endpoint else result["value"][i, 0]
                 )
-                if not endpoint:
+                if lp:
+                    lp_values[cell + (slice(None), variation["index"])] = result[
+                        "value"
+                    ][i]
+                elif not endpoint:
                     ratios[cell + (slice(None), variation["index"])] = ai[i]
         del cache
     use = payload["target_evaluated"]
-    if np.array_equal(histogram.axes[2].edges[:3], [0, 0.5, 1]):
+    if not lp_mode and np.array_equal(histogram.axes[2].edges[:3], [0, 0.5, 1]):
         for row in np.argwhere(use):
             if row[2] == 0:
                 donor = row.copy()
@@ -76,7 +86,7 @@ def check_native_numerator(payload, histogram, bundles, threads):
                 if not seen[tuple(donor)]:
                     raise AssertionError("Missing independent FO donor")
                 ratios[tuple(row)] = ratios[tuple(donor)]
-    expected = matched[use][:, None, :] * ratios[use]
+    expected = lp_values[use] if lp_mode else matched[use][:, None, :] * ratios[use]
     actual = fine[use]
     np.testing.assert_allclose(actual, expected, rtol=5e-12, atol=1e-12)
     maximum = (

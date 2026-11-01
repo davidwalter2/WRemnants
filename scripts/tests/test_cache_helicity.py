@@ -66,6 +66,51 @@ class MockBackend:
 
 
 class HelicityTests(unittest.TestCase):
+    def test_lp_v2_own_endpoint_and_matched_sigma4(self):
+        ref = hist.Hist(
+            hist.axis.Variable([91, 92], name="massVgen"),
+            hist.axis.Variable([0, 0.2], name="absYVgen"),
+            hist.axis.Variable([0, 0.5, 1], name="ptVgen"),
+            hist.axis.Integer(0, 1, name="chargeVgen", underflow=False, overflow=False),
+            hist.axis.Integer(-1, 8, name="helicity", underflow=False, overflow=False),
+        )
+
+        class LP:
+            lp_matched = True
+            param_names = ["np_eff_lambda2", "alphas", "pdf_eig0", "scale_kappa_R"]
+            anchor = np.array([0.0, 0.118, 0.0, 1.0])
+            rapidity_factor = 2.0
+            bins = np.array([[91, 92, 0, 0.2, 0, 0.5]])
+
+            def helicities(self, p):
+                v = np.zeros((1, 9))
+                v[0, 0] = 3 + p[0]
+                v[0, 1] = 0.2 * p[3] + p[2] + p[1]
+                v[0, 5] = 0.01 + p[0] * 0.1
+                return v
+
+        backend = LP()
+        points = OrderedDict(
+            central={},
+            np={"np_eff_lambda2": 1.0},
+            pdf={"pdf_eig0": 1.0},
+            alphas={"alphas": 0.120},
+            scale={"scale_kappa_R": 2.0},
+        )
+        target, covered, mapping = hc.evaluate_variations(
+            backend, ref, backend.anchor, points
+        )
+        for k, changes in enumerate(points.values()):
+            p = backend.anchor.copy()
+            for n, v in changes.items():
+                p[backend.param_names.index(n)] = v
+            np.testing.assert_array_equal(
+                target[0, 0, 0, 0, :, k], 2 * backend.helicities(p)[0]
+            )
+        self.assertEqual(covered.sum(), 1)  # No neighbor is needed.
+        self.assertEqual(target[0, 0, 0, 0, 1, 0], target[0, 0, 0, 0, 1, 1])
+        self.assertNotEqual(target[0, 0, 0, 0, 5, 0], target[0, 0, 0, 0, 5, 1])
+
     def test_matched_endpoint_schema_adapter(self):
         from wremnants.postprocessing.scetlib_ad.helicity_backend import HelicityBackend
 

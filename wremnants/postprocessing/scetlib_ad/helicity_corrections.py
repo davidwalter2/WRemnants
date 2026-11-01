@@ -267,6 +267,7 @@ def evaluate_variations(backend, reference, base, points, active=None):
     shape = reference.values().shape[:-1]
     matched = np.zeros(shape + (len(points),))
     fo = np.zeros(shape + (9, len(points)))
+    lp = bool(getattr(backend, "lp_matched", False))
     covered = np.zeros(shape, dtype=bool)
     active = (
         np.ones(shape, dtype=bool) if active is None else np.array(active, copy=True)
@@ -296,16 +297,24 @@ def evaluate_variations(backend, reference, base, points, active=None):
                     "scale_kappa_F",
                 ) or name.startswith("pdf_eig"):
                     fo_point[pos] = point[pos]
-            key = fo_point.tobytes()
-            if key not in fo_cache:
-                fo_cache[key] = np.asarray(shard.fixed_order(fo_point))
-            m = np.asarray(shard.matched(point))
-            f = fo_cache[key]
+            if lp:
+                # v2 supplies the physical numerator at the complete point.
+                # sigma4 follows NP/TNP/profile changes together with UL.
+                f = np.asarray(shard.helicities(point))
+                m = f[:, 0]
+            else:
+                key = fo_point.tobytes()
+                if key not in fo_cache:
+                    fo_cache[key] = np.asarray(shard.fixed_order(fo_point))
+                m = np.asarray(shard.matched(point))
+                f = fo_cache[key]
             if m.shape != (len(indices),) or f.shape != (len(indices), 9):
                 raise ValueError("Backend result does not match its bin list")
             for i, cell in enumerate(indices):
                 matched[cell + (var,)] = m[i] * shard.rapidity_factor
-                fo[cell + (slice(None), var)] = f[i]
+                fo[cell + (slice(None), var)] = f[i] * (
+                    shard.rapidity_factor if lp else 1.0
+                )
             shard_mapping.append(
                 dict(
                     index=var,
@@ -323,7 +332,11 @@ def evaluate_variations(backend, reference, base, points, active=None):
         del shard
     if mapping is None:
         raise ValueError("No cache shards")
-    proxy = first_bin_proxy_metadata(reference, covered, active)
+    proxy = (
+        first_bin_proxy_metadata(reference, covered, active)
+        if not lp
+        else {"cells": []}
+    )
     for pair in proxy["cells"]:
         cell, donor = tuple(pair["target"]), tuple(pair["donor"])
         if not covered[donor]:
@@ -332,6 +345,11 @@ def evaluate_variations(backend, reference, base, points, active=None):
     use = active & covered
     target = np.zeros(reference.values().shape + (len(points),))
     # matched_helicities expects helicity last, while output keeps vars last.
-    values = matched_helicities(matched[use], np.moveaxis(fo[use], -1, -2))
-    target[use] = np.moveaxis(values, -1, -2)
+    if lp:
+        if not np.isfinite(fo[use]).all():
+            raise ValueError("Non-finite v2 numerator")
+        target[use] = fo[use]
+    else:
+        values = matched_helicities(matched[use], np.moveaxis(fo[use], -1, -2))
+        target[use] = np.moveaxis(values, -1, -2)
     return target, covered, mapping

@@ -37,7 +37,12 @@ class HelicityBackend:
                 raise ValueError(f"Helicity bundle is not READY: {path}")
             manifest = json.loads((path / "manifest.json").read_text())
             endpoint = manifest.get("format") == "scetlib-helicity-matched-only-v1"
-            if manifest.get("format") != "scetlib-helicity-bundle-v1" and not endpoint:
+            lp = manifest.get("format") == "scetlib-helicity-bundle-v2"
+            if (
+                manifest.get("format") != "scetlib-helicity-bundle-v1"
+                and not endpoint
+                and not lp
+            ):
                 raise ValueError(f"Unsupported helicity bundle: {path}")
             if manifest.get("components") != ([] if endpoint else [-2, *range(8)]):
                 raise ValueError(
@@ -57,7 +62,10 @@ class HelicityBackend:
                 raise ValueError("Bundle lacks required alphaS members")
             self.manifests.append(manifest)
         first = self.manifests[0]
+        self.lp_matched = first["format"] == "scetlib-helicity-bundle-v2"
         for manifest in self.manifests[1:]:
+            if (manifest["format"] == "scetlib-helicity-bundle-v2") != self.lp_matched:
+                raise ValueError("Cannot mix LP v2 and ratio v1 shards")
             for key in (
                 "names",
                 "anchor",
@@ -68,6 +76,10 @@ class HelicityBackend:
                 "folded_factor",
                 "angular_convention",
                 "fo_pdf_model",
+                "fo_pdf_policy",
+                "fo_qt_cut",
+                "matched_components",
+                "fo_components",
             ):
                 if manifest.get(key) != first.get(key):
                     raise ValueError(f"Incompatible cache shards: {key}")
@@ -128,9 +140,9 @@ class HelicityBackend:
                 )
             if not np.array_equal(native.bins, np.asarray(manifest["bins"])):
                 raise ValueError("Loaded cache bins differ from manifest")
-            shard = (_EndpointShard if endpoint else _Shard)(
-                native, self.rapidity_factor
-            )
+            shard = (
+                _LPShard if self.lp_matched else _EndpointShard if endpoint else _Shard
+            )(native, self.rapidity_factor)
             yield shard
             # Native calculation/rule buffers must be released before loading
             # the next shard, including the last evaluation's small numpy arrays.
@@ -180,3 +192,16 @@ class _EndpointShard(_Shard):
     def fixed_order(self, point):
         # Undefined placeholder, replaced by the required donor before ratios.
         return np.full((len(self.bins), 9), np.nan)
+
+
+class _LPShard(_Shard):
+    lp_matched = True
+
+    def helicities(self, point):
+        result = self.native.evaluate(point, folded=False)
+        if result["labels"] != ["sigma_UL_matched", *[f"sigma_{i}" for i in range(8)]]:
+            raise ValueError("Unexpected v2 helicity column order")
+        values = np.asarray(result["value"], dtype=float)
+        if values.shape != (len(self.bins), 9):
+            raise ValueError("Unexpected v2 helicity shape")
+        return values
