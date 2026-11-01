@@ -66,6 +66,25 @@ class MockBackend:
 
 
 class HelicityTests(unittest.TestCase):
+    def test_lp_shard_native_columns(self):
+        from wremnants.postprocessing.scetlib_ad.helicity_backend import _LPShard
+
+        values = np.arange(18, dtype=float).reshape(2, 9)
+        native = SimpleNamespace(
+            names=["alphas"],
+            anchor=np.array([0.118]),
+            bins=np.ones((2, 6)),
+            evaluate=lambda point, folded: dict(
+                value=values,
+                labels=["sigma_UL_matched", *[f"sigma_{i}" for i in range(8)]],
+            ),
+        )
+        shard = _LPShard(native, 2.0)
+        np.testing.assert_array_equal(shard.helicities(native.anchor), values)
+        native.evaluate = lambda point, folded: dict(value=values, labels=["bad"])
+        with self.assertRaisesRegex(ValueError, "column order"):
+            shard.helicities(native.anchor)
+
     def test_lp_v2_own_endpoint_and_matched_sigma4(self):
         ref = hist.Hist(
             hist.axis.Variable([91, 92], name="massVgen"),
