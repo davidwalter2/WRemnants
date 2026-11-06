@@ -84,11 +84,25 @@ class HelicityBackend:
                 "fo_pdf_policy",
                 "central_fo_ratio_scope",
                 "fo_qt_cut",
-                "matched_components",
-                "fo_components",
             ):
                 if manifest.get(key) != first.get(key):
                     raise ValueError(f"Incompatible cache shards: {key}")
+        # One component decomposition per kind of shard: matched (UL and sigma4
+        # matched) or, for bins above the resummation turn-off, fixed order only
+        # (SCETlib prepare_helicity_cache_v2.py --fo-only); shards of a kind agree.
+        decompositions = {}
+        for manifest in self.manifests:
+            decomposition = (
+                manifest.get("matched_components"),
+                manifest.get("fo_components"),
+            )
+            if (
+                decompositions.setdefault(bool(manifest.get("fo_only")), decomposition)
+                != decomposition
+            ):
+                raise ValueError(
+                    "Incompatible cache shards: matched_components/fo_components"
+                )
             for name in ("matched.conf", "fo.conf"):
                 if manifest["files_sha256"][name] != first["files_sha256"][name]:
                     raise ValueError(f"Incompatible shard configuration: {name}")
