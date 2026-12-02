@@ -169,7 +169,11 @@ def select_good_muons(
 
 
 def define_trigger_muons(
-    df, name_first="trigMuons", name_second="nonTrigMuons", dilepton=False
+    df,
+    name_first="trigMuons",
+    name_second="nonTrigMuons",
+    dilepton=False,
+    selection_second="goodMuons",
 ):
     if dilepton:
         # by convention define first as negative charge, but actually both leptons could be triggering here
@@ -190,7 +194,8 @@ def define_trigger_muons(
         name_first, f"goodMuons && Muon_correctedCharge == {name_first}_charge0"
     )
     df = df.Define(
-        name_second, f"goodMuons && Muon_correctedCharge == {name_second}_charge0"
+        name_second,
+        f"{selection_second} && Muon_correctedCharge == {name_second}_charge0",
     )
 
     df = muon_calibration.define_corrected_reco_muon_kinematics(
