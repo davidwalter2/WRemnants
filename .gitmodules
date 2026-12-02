@@ -3,7 +3,7 @@
 	url = https://github.com/WMass/narf.git
 [submodule "wremnants-data"]
 	path = wremnants-data
-	url = https://gitlab.cern.ch/cms-wmass/wremnants-data.git
+	url = https://gitlab.cern.ch/dwalter/wremnants-data.git
 [submodule "wums"]
 	path = wums
 	url = https://github.com/WMass/wums.git
