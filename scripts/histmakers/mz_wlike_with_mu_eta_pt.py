@@ -507,8 +507,10 @@ def build_graph(df, dataset):
     isWorZ = isW or isZ
 
     helicity_smoothing_helpers = None
-    if isWorZ and dataset.name[0] in helicity_smoothing_helpers_procs.keys():
-        helicity_smoothing_helpers = helicity_smoothing_helpers_procs[dataset.name[0]]
+    if isWorZ:
+        helicity_smoothing_helpers = theory_corrections.get_helicity_smoothing_helpers(
+            helicity_smoothing_helpers_procs, dataset.name
+        )
 
     if dataset.is_data:
         df = df.DefinePerSample("weight", "1.0")

@@ -239,6 +239,7 @@ def common_parser(analysis_label=""):
     )
     parser.add_argument(
         "--largePtScales",
+        "--highptscales",
         action="store_true",
         help="Reweight the MiNNLO samples to their largeptscales variation (renormalisation and factorisation scales ~ pT_V instead of ~ m_V at large pT_V, event weight MEParamWeightAltSet3[0]), on top of the theory corrections. Samples without this weight, e.g. top and diboson, are not reweighted",
     )

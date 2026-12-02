@@ -55,7 +55,7 @@ dataDict = {
         "group": "Zmumu",
     },
     # private production (2026) with the custom NanoAOD; the generator cut Born pT(ll) > 10 GeV
-    # makes it overlap-free with Zmumu10to50 only above pT(ll) of about 10 GeV.
+    # limits the low-pT coverage of the 2-10 GeV mass slice.
     # The PDF weights are in other LHE weight groups (theory_utils.pdfMap_private2026).
     # Generated with largeptscales 1 (scales ~ pT(ll) at large pT(ll)) as nominal, see
     # theory_utils.datasets_largeptscales_nominal. NanoAOD merged to 250 jobs per file.
