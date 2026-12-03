@@ -604,14 +604,29 @@ def add_explicit_BinByBinStat(
     else:
         sel = {"acceptance": True}
 
-    hnom = datagroups.groups[proc].hists[datagroups.nominalName]
-    hnom = hnom.project(*datagroups.gen_axes_names)
+    source_channel = datagroups.channel.replace("_masked", "").replace("_full", "")
+    source_axes = [a.name for a in datagroups.writer.channels[source_channel]["axes"]]
+    if sorted(source_axes) != sorted(recovar):
+        raise NotImplementedError(
+            f"--correlateSignalMCstat needs the reco fit in the variables of the gen "
+            f"fit ({recovar}), the reco channel {source_channel} has {source_axes}"
+        )
 
     hvar = datagroups.groups[proc].hists["syst"]
     hvar_acc = action_sel(hvar, sel).project(*recovar, *datagroups.gen_axes_names)
     hvar_reco = action_sel(hvar, integration_var)
 
-    rel_unc = np.sqrt(hvar_reco.variances(flow=True)) / hvar_reco.values(flow=True)
+    # beta variations a_gi = n_gi * sigma_i / n_i, the shift of gen bin g for a
+    # one-sigma MC-stat fluctuation of reco bin i (the regression of the gen-level
+    # yield on reco bin i, Cov(N_g, n_i) / sigma_i for uniform weights). Reco bins
+    # without signal have no MC-stat parameter, and no variation
+    values_reco = hvar_reco.values(flow=True)
+    rel_unc = np.divide(
+        np.sqrt(np.abs(hvar_reco.variances(flow=True))),
+        values_reco,
+        out=np.zeros_like(values_reco),
+        where=values_reco != 0,
+    )
 
     hvar = hh.scaleHist(
         hvar_acc, rel_unc[..., *[np.newaxis] * len(datagroups.gen_axes_names)]
@@ -624,26 +639,28 @@ def add_explicit_BinByBinStat(
         hvar, [n for n in hvar.axes.name if n not in datagroups.gen_axes_names]
     )
 
+    # the gen-level process was added with its full variance: the writer subtracts
+    # the part these variations carry, sum_i a_gi^2, so that the MC-stat parameter
+    # of the gen bin keeps only the uncorrelated remainder
     datagroups.writer.add_beta_variations(
         hvar,
         proc,
-        source_channel=datagroups.channel.replace("_masked", "").replace("_full", ""),
+        source_channel=source_channel,
         dest_channel=datagroups.channel,
+        subtract_variance=True,
     )
 
 
 def add_nominal_with_correlated_BinByBinStat(
     datagroups, wmass, base_name, masked, masked_flow_axes=[]
 ):
-    # signal MC stat is correlated between detector level and gen level with explicit parameters
-    #   setting signal histogram variances to 0 in detector level
-    #   subtracting signal histogram variaiances of detector level from gen level to keep only contribution that is not at detector level
-    if wmass:
-        action_sel = lambda h, x: histselections.SignalSelectorABCD(h[x]).get_hist(h[x])
-    else:
-        action_sel = lambda h, x: h[x]
-
-    # load gen level nominal
+    # The signal MC stat is correlated between detector level and gen level with the
+    # beta variations of add_explicit_BinByBinStat: the gen-level yields move with the
+    # MC-stat parameters of the reco bins their events end up in. The gen-level
+    # processes are added here with their full variance, add_beta_variations then
+    # subtracts the part the beta variations carry (sum_i a_gi^2, which is less
+    # than the variance of the reconstructed events, sum_i S2_gi, unless gen and
+    # reco bins coincide), so that the total gen-level variance is preserved.
     datagroups.loadHistsForDatagroups(
         baseName=datagroups.nominalName,
         syst=datagroups.nominalName,
@@ -653,41 +670,12 @@ def add_nominal_with_correlated_BinByBinStat(
         sumFakesPartial=True,
     )
 
-    if base_name.endswith("_full"):
-        sel = {"acceptance": hist.sum}
-    else:
-        sel = {"acceptance": True}
-
-    # load generator level nominal
-    gen_name = f"{base_name.replace('_full','')}_yieldsUnfolding_theory_weight"
-    datagroups.loadHistsForDatagroups(
-        baseName="nominal",
-        syst=gen_name,
-        procsToRead=datagroups.groups.keys(),
-        label=gen_name,
-        forceNonzero=False,
-        sumFakesPartial=True,
-    )
-
     for proc in datagroups.predictedProcesses():
         logger.info(f"Add process {proc} in channel {datagroups.channel}")
-        # nominal histograms of prediction
-        norm_proc_hist_reco = datagroups.groups[proc].hists[gen_name]
         norm_proc_hist = datagroups.groups[proc].hists[datagroups.nominalName]
-
-        norm_proc_hist_reco = action_sel(norm_proc_hist_reco, sel)
-
-        if norm_proc_hist_reco.axes.name != datagroups.fit_axes:
-            norm_proc_hist_reco = norm_proc_hist_reco.project(*datagroups.fit_axes)
 
         if norm_proc_hist.axes.name != datagroups.fit_axes:
             norm_proc_hist = norm_proc_hist.project(*datagroups.fit_axes)
-
-        norm_proc_hist.variances(flow=True)[...] = norm_proc_hist.variances(
-            flow=True
-        ) - norm_proc_hist_reco.variances(flow=True)
-
-        datagroups.groups[proc].hists[datagroups.nominalName]
 
         if len(masked_flow_axes) > 0:
             datagroups.axes_disable_flow = [

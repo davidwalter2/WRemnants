@@ -780,7 +780,10 @@ def make_parser(parser=None, argv=None):
     parser.add_argument(
         "--correlateSignalMCstat",
         action="store_true",
-        help="Use explicit parameters for signal MC stat uncertainty. Introduces one nuisance parameter per reco bin.",
+        help="Correlate the signal MC stat uncertainty between the reco bins and the gen bins of the "
+        "unfolding (masked channel): the gen-level yields move with the MC-stat parameters of the reco "
+        "bins their events end up in (beta variations). Needs the reco fit in the variables of the gen "
+        "fit, and rabbit_fit.py --binByBinStatMode full.",
     )
     parser.add_argument(
         "--minnloScaleUnc",
@@ -1491,6 +1494,23 @@ def setup(
         x in ["ptll", "mll"] for x in fitvar
     )
     genfit = datagroups.mode == "vgen"
+
+    if isUnfolding and not wmass:
+        # The Z unfolding measures the m > 50 GeV sample: its fiducial phase space
+        # starts at 60 GeV. The low-mass DY samples (10-50 and 2-10 GeV), which the
+        # histmaker treats as part of Zmumu, are dropped: they would otherwise enter
+        # as a second signal group (ZmumuLowMass) or as members of the Zmumu signal
+        lowmass_dy = ("Zmumu10to50", "Zmumu2to10")
+        for name, group in list(datagroups.groups.items()):
+            drop = [m for m in group.members if m.name.startswith(lowmass_dy)]
+            if not drop:
+                continue
+            logger.info(
+                f"Z unfolding: drop the low-mass DY samples {[m.name for m in drop]} from {name}"
+            )
+            group.deleteMembers(drop)
+            if not group.members:
+                datagroups.deleteGroup(name)
 
     if genfit:
         hasw = any("W" in x for x in args.filterProcGroups)
