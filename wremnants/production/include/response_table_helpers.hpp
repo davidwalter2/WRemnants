@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <eigen3/unsupported/Eigen/CXX11/Tensor>
 #include <memory>
 #include <stdexcept>
 #include <utility>
@@ -192,6 +193,113 @@ private:
   int ncls_;
   std::size_t npt_;
   std::size_t neta_;
+};
+
+// Folded resolution variation templates. Every selected muon matched to a
+// generator muon contributes to EVERY reconstructed-pT bin b of its eta and
+// charge bin its expected change under variation k,
+//   w_event Delta_k(eta_reco, pT centre of b) [Gv(q_hi,b) - Gv(q_lo,b)],
+// with q_lo = p_gen / (pT_hi,b cosh eta_reco), q_hi = p_gen / (pT_lo,b cosh
+// eta_reco), instead of a weight in the bin it landed in. Delta_k is the change
+// of the relative sigma^2 of the curvature of eigenvariation k, as in
+// SmearingUncertaintyHelperParametrized: data parameters (a, c, b, d) per
+// resolution-eta bin, sigma^2 = a + c pT^2 + b / (1 + d / pT^2).
+//
+// With ipw = true the contribution is divided by the probability that the
+// reconstructed pT of the muon falls inside the histogram pT range,
+// P_window = F(q at the lowest pT edge) - F(q at the highest pT edge), floored
+// at pwindow_floor: muons are only selected inside the range, so each selected
+// muon stands for 1 / P_window muons with the same generator kinematics
+// (inverse-probability weighting). All other reconstructed quantities are
+// taken at their realised values, which is an approximation.
+template <std::size_t NPt, std::size_t NVar> class FoldedResolutionHelper {
+public:
+  using out_tensor_t = Eigen::TensorFixedSize<double, Eigen::Sizes<NPt, NVar>>;
+
+  FoldedResolutionHelper(const ResponseTableHelper &table, const int cls,
+                         const ROOT::VecOps::RVec<double> &pt_edges,
+                         const ROOT::VecOps::RVec<double> &res_eta_edges,
+                         const ROOT::VecOps::RVec<double> &pdata,
+                         const ROOT::VecOps::RVec<double> &pvar, const bool ipw,
+                         const double pwindow_floor)
+      : table_(std::make_shared<const ResponseTableHelper>(table)), cls_(cls),
+        pt_edges_(pt_edges.begin(), pt_edges.end()),
+        res_eta_edges_(res_eta_edges.begin(), res_eta_edges.end()),
+        pdata_(pdata.begin(), pdata.end()), pvar_(pvar.begin(), pvar.end()),
+        ipw_(ipw), pwindow_floor_(pwindow_floor) {
+    const std::size_t neta = res_eta_edges_.size() - 1;
+    if (pt_edges_.size() != NPt + 1 || pdata_.size() != 4 * neta ||
+        pvar_.size() != 4 * neta * NVar) {
+      throw std::runtime_error("FoldedResolutionHelper: inconsistent inputs");
+    }
+  }
+
+  // relative sigma^2 change of variation k at (resolution-eta bin, pT)
+  double delta(const std::size_t ieta, const std::size_t k,
+               const double pt) const {
+    auto s2 = [pt](double a, double c, double b, double d) {
+      return a + c * pt * pt + b / (1. + d / pt / pt);
+    };
+    auto P = [&](std::size_t ip) { return pvar_[(4 * ieta + ip) * NVar + k]; };
+    return s2(P(0), P(1), P(2), P(3)) -
+           s2(pdata_[4 * ieta], pdata_[4 * ieta + 1], pdata_[4 * ieta + 2],
+              pdata_[4 * ieta + 3]);
+  }
+
+  // q = qop_reco / qop_gen at reconstructed transverse momentum pt
+  static double qat(const double pt, const double pgen, const double coshreco) {
+    return pgen / (pt * coshreco);
+  }
+
+  out_tensor_t operator()(const float recEta, const int recCharge,
+                          const bool matched, const float genPt,
+                          const float genEta, const int genCharge,
+                          const double weight) const {
+    out_tensor_t res;
+    res.setZero();
+    if (!matched || recCharge != genCharge) {
+      return res;
+    }
+    const long ie = long(std::upper_bound(res_eta_edges_.begin(),
+                                          res_eta_edges_.end(), recEta) -
+                         res_eta_edges_.begin()) -
+                    1;
+    const std::size_t ieta =
+        std::size_t(std::clamp(ie, 0L, long(res_eta_edges_.size()) - 2));
+    const double pgen = genPt * std::cosh(genEta);
+    const double c = std::cosh(recEta);
+    double scale = weight;
+    if (ipw_) {
+      const double pw = table_
+                            ->binprob(cls_, genPt, genEta, genCharge,
+                                      qat(pt_edges_.back(), pgen, c),
+                                      qat(pt_edges_.front(), pgen, c))
+                            .first;
+      scale /= std::max(pw, pwindow_floor_);
+    }
+    for (std::size_t b = 0; b < NPt; ++b) {
+      const double dG = table_
+                            ->binprob(cls_, genPt, genEta, genCharge,
+                                      qat(pt_edges_[b + 1], pgen, c),
+                                      qat(pt_edges_[b], pgen, c))
+                            .second;
+      const double ptc = 0.5 * (pt_edges_[b] + pt_edges_[b + 1]);
+      for (std::size_t k = 0; k < NVar; ++k) {
+        res(b, k) = scale * delta(ieta, k, ptc) * dG;
+      }
+    }
+    return res;
+  }
+
+private:
+  std::shared_ptr<const ResponseTableHelper> table_;
+  int cls_;
+  std::vector<double> pt_edges_;
+  std::vector<double> res_eta_edges_;
+  std::vector<double> pdata_;
+  std::vector<double> pvar_;
+  bool ipw_;
+  double pwindow_floor_;
 };
 
 } // namespace wrem

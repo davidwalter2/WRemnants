@@ -63,6 +63,14 @@ parser.add_argument(
     help="put the validation points on the pT and/or eta nodes (to separate the interpolation effects)",
 )
 parser.add_argument("--seed", type=int, default=1)
+parser.add_argument(
+    "--noQsqFactor",
+    action="store_true",
+    help="g = (f_smeared - f) / dsigmasq without the q^2 factor of the existing helper chain. The "
+    "smearing of the model is relative to the reco q/p, so (f_smeared - f) / dsigmasq is already the "
+    "derivative with respect to the relative sigma^2 (integral 0, first moment 0); the extra q^2 adds "
+    "1 to the integral and 2 to the first moment per unit Delta",
+)
 args = parser.parse_args()
 
 
@@ -119,7 +127,7 @@ def splines(xi, yi):
     return scipy.interpolate.CubicSpline(xi, yi, bc_type="natural")
 
 
-def cell_table(qn, qs, cdfvals, dsigmasq, qfine, step):
+def cell_table(qn, qs, cdfvals, dsigmasq, qfine, step, qsq=True):
     """(F, f, fp, g, Gv) on qfine[::step] for one (charge, pT, eta) node."""
     sn = splines(qn, cdfvals)
     ss = splines(qs, cdfvals)
@@ -128,7 +136,9 @@ def cell_table(qn, qs, cdfvals, dsigmasq, qfine, step):
     F = sn(qc)
     f = sn(qc, 1)
     fp = sn(qc, 2)
-    g = qfine**2 * (ss(np.clip(qfine, qs[0], qs[-1]), 1) - f) / dsigmasq
+    g = (ss(np.clip(qfine, qs[0], qs[-1]), 1) - f) / dsigmasq
+    if qsq:
+        g = qfine**2 * g
     Gv = scipy.integrate.cumulative_trapezoid(g, qfine, initial=0.0)
     return np.stack([F, f, fp, g, Gv], axis=-1)[::step]
 
@@ -212,6 +222,7 @@ def main():
                     c["dsigmasq"],
                     qfine,
                     args.fine,
+                    qsq=not args.noQsqFactor,
                 )
     F = table[0, ..., 0]
     print(
@@ -230,11 +241,12 @@ def main():
         table=table,
         source=np.asarray(
             f"{tflite} md5 {md5}: quantiles read back from the TFLite constants"
+            + (", g without the q^2 factor" if args.noQsqFactor else "")
         ),
     )
     print(f"wrote {args.output}")
 
-    if args.validate > 0:
+    if args.validate > 0 and not args.noQsqFactor:
         validate(c, tflite, args.output)
 
 

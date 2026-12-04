@@ -544,6 +544,188 @@ def add_resolution_uncertainty(
     return df
 
 
+def resolution_parameter_arrays(
+    filenamedata=f"{data_dir}/calibration/resolutionDATA_LBL_JZ_deltaphim_Apr3.root",
+    filenamemc=f"{data_dir}/calibration/resolutionMC_LBL_JZ_deltaphim_Apr3.root",
+):
+    """Resolution parameters as in make_muon_smearing_helpers (defaults, no override of d).
+
+    Returns the resolution-eta edges, the data parameters [neta, (a, c, b, d)] and the varied
+    data parameters [neta, (a, c, b, d), nvar] of the eigenvariations of the summed data and MC
+    covariance."""
+
+    def load_res(filename):
+        f = ROOT.TFile.Open(filename)
+        h = {
+            k: narf.root_to_hist(f.Get(k), axis_names=["res_eta"])
+            for k in ("a", "c", "b", "d")
+        }
+        cov = narf.root_to_hist(f.Get("covariance_matrix"))
+        f.Close()
+        return h, cov
+
+    hdata, covdata = load_res(filenamedata)
+    _, covmc = load_res(filenamemc)
+    edges = hdata["a"].axes["res_eta"].edges
+    pdata = np.stack([hdata[k].values() for k in ("a", "c", "b", "d")], axis=-1)
+    neta = len(edges) - 1
+    e, v = np.linalg.eigh(covdata.values() + covmc.values())
+    # the covariance is ordered a, b, c
+    dparms = np.reshape(np.sqrt(e[None, :]) * v, (neta, 3, -1))
+    nvar = dparms.shape[-1]
+    pvar = np.repeat(pdata[..., None], nvar, axis=-1)
+    pvar[:, 0] += dparms[:, 0]
+    pvar[:, 2] += dparms[:, 1]
+    pvar[:, 1] += dparms[:, 2]
+    return edges, pdata, pvar
+
+
+def make_folded_resolution_helper(
+    table_path, axis_pt, cls="all", ipw=True, pwindow_floor=0.05, **kwargs
+):
+    """wrem::FoldedResolutionHelper for the response table in `table_path` and the reco-pT axis
+    of the templates (see response_table_helpers.hpp). The output tensor has the axes
+    (pt, smearing_variation)."""
+    from wremnants.production import response_table
+
+    table = response_table.make_response_table_helper(table_path)
+    if cls not in table.cls_names:
+        raise ValueError(f"class {cls} not in the response table {table.cls_names}")
+    edges, pdata, pvar = resolution_parameter_arrays(**kwargs)
+    nvar = pvar.shape[-1]
+    npt = axis_pt.size
+
+    def rv(a):
+        return ROOT.VecOps.RVec["double"](
+            np.asarray(a, dtype=np.float64).ravel().tolist()
+        )
+
+    helper = ROOT.wrem.FoldedResolutionHelper[npt, nvar](
+        table,
+        table.cls_names.index(cls),
+        rv(axis_pt.edges),
+        rv(edges),
+        rv(pdata),
+        rv(pvar),
+        bool(ipw),
+        float(pwindow_floor),
+    )
+    helper.tensor_axes = [
+        hist.axis.Variable(
+            axis_pt.edges, name=axis_pt.name, underflow=False, overflow=False
+        ),
+        hist.axis.Integer(0, nvar, name="smearing_variation"),
+    ]
+    return helper
+
+
+def add_folded_resolution_uncertainty(
+    df,
+    axes,
+    cols,
+    results,
+    folded_helpers,
+    require_prompt=True,
+    storage_type=hist.storage.Double(),
+    pt_axis_name="pt",
+):
+    """Book the folded resolution variation differences for the single good muon, one
+    histogram per response table: nominal_muonResolutionSyst_folded_<tag>_delta with the axes
+    of the nominal except pt, and the tensor axes (pt, smearing_variation). They are turned
+    into the templates by convert_folded_resolution_hists after the event loop."""
+    if not folded_helpers:
+        return df
+    sel = getColName_genFiltered_recoMuonSel("goodMuons", require_prompt)
+    if sel not in df.GetColumnNames():
+        df = define_genFiltered_recoMuonSel(df, "goodMuons", require_prompt)
+    if "foldedRes_genIdx" not in df.GetColumnNames():
+        df = df.Define(
+            "foldedRes_genIdx",
+            f"Sum({sel}) == 1 ? int({GEN_MATCH_IDX}[{sel}][0]) : -1",
+        )
+        df = df.Define("foldedRes_matched", "foldedRes_genIdx >= 0")
+        df = df.Define(
+            "foldedRes_genPt",
+            "foldedRes_matched ? float(GenPart_pt[foldedRes_genIdx]) : 0.f",
+        )
+        df = df.Define(
+            "foldedRes_genEta",
+            "foldedRes_matched ? float(GenPart_eta[foldedRes_genIdx]) : 0.f",
+        )
+        df = df.Define(
+            "foldedRes_genCharge",
+            "foldedRes_matched ? (GenPart_pdgId[foldedRes_genIdx] > 0 ? -1 : 1) : 0",
+        )
+        df = df.Define("foldedRes_recEta", "float(goodMuons_eta0)")
+        df = df.Define("foldedRes_recCharge", "int(goodMuons_charge0)")
+    ipt = [a.name for a in axes].index(pt_axis_name)
+    axes_f = [a for i, a in enumerate(axes) if i != ipt]
+    cols_f = [c for i, c in enumerate(cols) if i != ipt]
+    for tag, helper in folded_helpers.items():
+        name = f"muonResolutionSyst_folded_{tag}"
+        df = df.Define(
+            f"{name}_tensor",
+            helper,
+            [
+                "foldedRes_recEta",
+                "foldedRes_recCharge",
+                "foldedRes_matched",
+                "foldedRes_genPt",
+                "foldedRes_genEta",
+                "foldedRes_genCharge",
+                "nominal_weight",
+            ],
+        )
+        results.append(
+            df.HistoBoost(
+                f"nominal_{name}_delta",
+                axes_f,
+                [*cols_f, f"{name}_tensor"],
+                tensor_axes=helper.tensor_axes,
+                storage=storage_type,
+            )
+        )
+    return df
+
+
+def convert_folded_resolution_hists(resultdict, pt_axis_name="pt"):
+    """Turn every nominal_muonResolutionSyst_folded_<tag>_delta into
+    nominal_muonResolutionSyst_folded_<tag> = nominal + folded difference, with the axes and
+    meaning of nominal_muonResolutionSyst_responseWeights (nominal axes, then
+    smearing_variation)."""
+    for proc, res in resultdict.items():
+        if not isinstance(res, dict) or "output" not in res:
+            continue
+        out = res["output"]
+        for key in [
+            k for k in out.keys() if k.startswith("nominal_muonResolutionSyst_folded_")
+        ]:
+            if not key.endswith("_delta"):
+                continue
+            hdelta = out[key].get()
+            hnom = out["nominal"].get()
+            var_axis = hdelta.axes["smearing_variation"]
+            hout = hist.Hist(*hnom.axes, var_axis, storage=hist.storage.Double())
+            # inner bins of the variation axis (its flow bins, if any, stay empty)
+            lov = 1 if var_axis.traits.underflow else 0
+            vsl = slice(lov, lov + var_axis.size)
+            view = hout.view(flow=True)
+            view[..., vsl] = hnom.values(flow=True)[..., None]
+            # delta axes: nominal axes without pt, then (pt, smearing_variation)
+            ipt = list(hnom.axes.name).index(pt_axis_name)
+            d = np.moveaxis(hdelta.values(flow=True)[..., vsl], -2, ipt)
+            axpt = hnom.axes[pt_axis_name]
+            sl = [slice(None)] * view.ndim
+            lo = 1 if axpt.traits.underflow else 0
+            sl[ipt] = slice(lo, lo + axpt.size)
+            sl[-1] = vsl
+            # the flow bins of the other axes are present in both
+            view[tuple(sl)] += d
+            out[key[: -len("_delta")]] = wums.ioutils.H5PickleProxy(hout)
+            del out[key]
+            logger.info(f"{proc}: converted {key}")
+
+
 def make_muon_calibration_helper_single(
     filename=data_dir + "/calibration/correctionResults_v718_idealgeom_gensim.root",
 ):

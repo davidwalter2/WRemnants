@@ -65,6 +65,23 @@ parser.add_argument(
     "LHE boson pT, the mT and the isolation, to check the stitching of samples split in mass",
 )
 parser.add_argument(
+    "--resolutionFolded",
+    nargs="*",
+    default=[],
+    metavar="TAG=PATH",
+    help="In addition to the resolution systematic, book folded resolution templates "
+    "nominal_muonResolutionSyst_folded_<TAG> from the response table PATH (format of "
+    "wremnants/production/response_table.py, class 'all'), with inverse-probability weighting "
+    "for the reconstructed-pT window",
+)
+parser.add_argument(
+    "--resolutionFoldedPWindowFloor",
+    type=float,
+    default=0.05,
+    help="Floor of the probability to fall in the pT window in the inverse-probability weight "
+    "of the folded resolution templates",
+)
+parser.add_argument(
     "--onlyTheorySyst",
     action="store_true",
     help="Keep only theory systematic variations, mainly for tests",
@@ -677,6 +694,13 @@ smearing_helper, smearing_uncertainty_helper = (
 bias_helper = (
     muon_calibration.make_muon_bias_helpers(args) if args.biasCalibration else None
 )
+
+folded_resolution_helpers = {}
+for spec in args.resolutionFolded:
+    tag, path = spec.split("=", 1)
+    folded_resolution_helpers[tag] = muon_calibration.make_folded_resolution_helper(
+        path, axis_pt, pwindow_floor=args.resolutionFoldedPWindowFloor
+    )
 
 (
     pixel_multiplicity_helper,
@@ -2637,6 +2661,17 @@ def build_graph(df, dataset):
                     reco_sel_GF,
                     storage_type=storage_type,
                 )
+                # folded resolution templates from response tables, in addition
+                if smearing_uncertainty_helper is not None:
+                    df = muon_calibration.add_folded_resolution_uncertainty(
+                        df,
+                        axes,
+                        cols,
+                        results,
+                        folded_resolution_helpers,
+                        require_prompt=require_prompt,
+                        storage_type=storage_type,
+                    )
                 if args.validationHists:
                     df = muon_validation.make_hists_for_muon_scale_var_weights(
                         df, axes, results, cols, cols_gen_smeared
@@ -2746,6 +2781,8 @@ else:
 for loop_datasets in dataset_sets:
     resultdict = narf.build_and_run(loop_datasets, build_graph)
     systematics.normalize_ps_weight_hists(resultdict)
+    if folded_resolution_helpers:
+        muon_calibration.convert_folded_resolution_hists(resultdict)
     if not args.onlyMainHistograms and args.muonScaleVariation == "smearingWeightsGaus":
         logger.debug("Apply smearingWeights")
         muon_calibration.transport_smearing_weights_to_reco(
