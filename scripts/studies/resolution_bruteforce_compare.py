@@ -52,7 +52,9 @@ T = {
 # point-weight templates of response tables (resolution_bruteforce_templates.py --responseTables)
 known = {"res_brute", "res_onnx", "res_splines", "res_brute_lam10"}
 tables = [
-    k[len("res_") :] for k in out.keys() if k.startswith("res_") and k not in known
+    k[len("res_") :]
+    for k in out.keys()
+    if k.startswith("res_") and k not in known and not k.endswith("_folds")
 ]
 for t in tables:
     T[t] = out[f"res_{t}"].get().values()
