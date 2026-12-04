@@ -107,6 +107,37 @@ def main():
                 + " ".join(f"{n[x] / sig:12.4f}" for x in ESTIMATORS)
             )
 
+    # robust view: median over bins and variations of the per-bin noise ratio (each with 3 dof), and
+    # the share of the summed tflite noise in the 0.1 % noisiest bins (heavy tails of the point weights)
+    print(
+        "\nmedian per-bin noise ratio to tflite, and share of the summed noise in the 0.1 % noisiest bins"
+    )
+    print(
+        f"{'family':>6} {'region':>10} | "
+        + " ".join(f"{x:>8}" for x in ESTIMATORS)
+        + " | "
+        + " ".join(f"{'top ' + x:>10}" for x in ESTIMATORS)
+    )
+    for fam, fs in FAMILIES.items():
+        for reg, (lo, hi) in REGIONS.items():
+            m = (abseta >= lo) & (abseta < hi)
+            ref = nvar["tflite"][m][..., fs].ravel()
+            ok = ref > 0
+            med = {
+                x: np.median(nvar[x][m][..., fs].ravel()[ok] / ref[ok])
+                for x in ESTIMATORS
+            }
+            top = {}
+            for x in ESTIMATORS:
+                v = np.sort(nvar[x][m][..., fs].ravel())[::-1]
+                top[x] = v[: max(1, len(v) // 1000)].sum() / v.sum()
+            print(
+                f"{fam:>6} {reg:>10} | "
+                + " ".join(f"{med[x]:8.3f}" for x in ESTIMATORS)
+                + " | "
+                + " ".join(f"{top[x]:10.3f}" for x in ESTIMATORS)
+            )
+
     # consistency between estimators
     pairs = [
         ("table", "tflite"),
