@@ -309,6 +309,12 @@ def validate(c, tflite, table_path):
     summary("rebuilt splines vs TFLite, T_sig", t_exact[:, 1], t_tfl[:, 1])
     summary("table vs TFLite, -fp/f           ", t_tab[:, 0], t_tfl[:, 0])
     summary("table vs TFLite, g/f             ", gf_tab, gf_tfl)
+    # tails of the point weights: large |g/f| (poles of the spline density) dominate the noise
+    for name, a in (("TFLite", gf_tfl), ("table", gf_tab)):
+        print(
+            f"|g/f| {name}: 99% {np.quantile(np.abs(a), 0.99):.3g}, 99.9% {np.quantile(np.abs(a), 0.999):.3g}, "
+            f"max {np.abs(a).max():.3g}, fraction > 1e4: {np.mean(np.abs(a) > 1e4):.2g}"
+        )
     # g/f in bins of the reconstructed pT relative to the generated one, a template-like number
     edges = np.quantile(qf, np.linspace(0.0, 1.0, 21))
     idx = np.clip(np.searchsorted(edges, qf) - 1, 0, 19)
