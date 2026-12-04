@@ -580,35 +580,82 @@ def resolution_parameter_arrays(
     return edges, pdata, pvar
 
 
-def make_folded_resolution_helper(
-    table_path, axis_pt, cls="all", ipw=True, pwindow_floor=0.05, **kwargs
-):
-    """wrem::FoldedResolutionHelper for the response table in `table_path` and the reco-pT axis
-    of the templates (see response_table_helpers.hpp). The output tensor has the axes
-    (pt, smearing_variation)."""
-    from wremnants.production import response_table
+def parse_response_table_spec(spec):
+    """tag=path[,exact][,clamp] -> (tag, path, exact, clamp)"""
+    tag, rest = spec.split("=", 1)
+    parts = rest.split(",")
+    opts = set(parts[1:])
+    unknown = opts - {"exact", "chain", "clamp"}
+    if unknown:
+        raise ValueError(f"unknown response table options {unknown} in {spec}")
+    return tag, parts[0], "exact" in opts, "clamp" in opts
 
-    table = response_table.make_response_table_helper(table_path)
-    if cls not in table.cls_names:
-        raise ValueError(f"class {cls} not in the response table {table.cls_names}")
+
+def make_resolution_variations(nvar=None, **kwargs):
+    """wrem::ResolutionVariations with the parameters of resolution_parameter_arrays."""
     edges, pdata, pvar = resolution_parameter_arrays(**kwargs)
-    nvar = pvar.shape[-1]
-    npt = axis_pt.size
 
     def rv(a):
         return ROOT.VecOps.RVec["double"](
             np.asarray(a, dtype=np.float64).ravel().tolist()
         )
 
+    n = pvar.shape[-1]
+    if nvar is not None and nvar != n:
+        raise ValueError(f"expected {nvar} variations, found {n}")
+    return ROOT.wrem.ResolutionVariations[n](rv(edges), rv(pdata), rv(pvar)), n
+
+
+def make_table_resolution_helper(
+    table_path, cls="all", exact=False, clamp=False, **kwargs
+):
+    """wrem::ResponseTableResolutionHelper: point weights of the resolution variations from a
+    response table, in the "chain" (g/f) or "exact" (fpp) convention. Columns (recoPt, recoEta,
+    recoCharge, genPt, genEta, genCharge, nominal_weight) of the gen-matched muons."""
+    from wremnants.production import response_table
+
+    table = response_table.make_response_table_helper(table_path, clamp=clamp)
+    if cls not in table.cls_names:
+        raise ValueError(f"class {cls} not in the response table {table.cls_names}")
+    res, nvar = make_resolution_variations(**kwargs)
+    helper = ROOT.wrem.ResponseTableResolutionHelper[nvar](
+        table, res, table.cls_names.index(cls), bool(exact)
+    )
+    helper.tensor_axes = [hist.axis.Integer(0, nvar, name="smearing_variation")]
+    return helper
+
+
+def make_folded_resolution_helper(
+    table_path,
+    axis_pt,
+    cls="all",
+    ipw=True,
+    pwindow_floor=0.05,
+    exact=False,
+    clamp=False,
+    **kwargs,
+):
+    """wrem::FoldedResolutionHelper for the response table in `table_path` and the reco-pT axis
+    of the templates (see response_table_helpers.hpp), in the "chain" or "exact" convention.
+    The output tensor has the axes (pt, smearing_variation)."""
+    from wremnants.production import response_table
+
+    table = response_table.make_response_table_helper(table_path, clamp=clamp)
+    if cls not in table.cls_names:
+        raise ValueError(f"class {cls} not in the response table {table.cls_names}")
+    res, nvar = make_resolution_variations(**kwargs)
+    npt = axis_pt.size
+
     helper = ROOT.wrem.FoldedResolutionHelper[npt, nvar](
         table,
         table.cls_names.index(cls),
-        rv(axis_pt.edges),
-        rv(edges),
-        rv(pdata),
-        rv(pvar),
+        ROOT.VecOps.RVec["double"](
+            np.asarray(axis_pt.edges, dtype=np.float64).tolist()
+        ),
+        res,
         bool(ipw),
         float(pwindow_floor),
+        bool(exact),
     )
     helper.tensor_axes = [
         hist.axis.Variable(

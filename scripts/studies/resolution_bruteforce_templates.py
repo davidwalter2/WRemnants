@@ -33,11 +33,17 @@ parser.add_argument(
     help="scale of delta_k for the linearity check",
 )
 parser.add_argument(
+    "--nFolds",
+    type=int,
+    default=4,
+    help="statistical folds of the nominal and brute-force templates (*_folds histograms)",
+)
+parser.add_argument(
     "--responseTables",
     nargs="*",
     default=[],
-    metavar="TAG=PATH",
-    help="response tables (wremnants/production/response_table.py) whose point weights are filled as res_<TAG>",
+    metavar="TAG=PATH[,exact][,clamp]",
+    help="response tables tag=path[,exact][,clamp] (wremnants/production/response_table.py) whose point weights are filled as res_<TAG>",
 )
 args = parser.parse_args()
 
@@ -46,7 +52,12 @@ import numpy as np
 import ROOT
 
 import narf
-from wremnants.production import muon_calibration, nano_compat, response_table
+from wremnants.production import (
+    mcstat_folds,
+    muon_calibration,
+    nano_compat,
+    response_table,
+)
 from wremnants.production.datasets.dataset_tools import getDatasets
 from wremnants.production.histmaker_tools import write_analysis_output
 from wums import logging
@@ -88,10 +99,19 @@ _, res_helper_splines = muon_calibration.make_muon_smearing_helpers(
     scale_var_method="smearingWeightsSplines"
 )
 NVAR = res_helper_onnx.tensor_axes[0].size
+# tag=path[,exact][,clamp]: "chain" tables through the drop-in pair and the spline helper,
+# "exact" ones through ResponseTableResolutionHelper
 table_helpers = {}
 for spec in args.responseTables:
-    tag, path = spec.split("=", 1)
-    table_helpers[tag] = response_table.make_response_table_helper(path)
+    tag, path, exact, clamp = muon_calibration.parse_response_table_spec(spec)
+    table_helpers[tag] = (
+        exact,
+        (
+            muon_calibration.make_table_resolution_helper(path, exact=True, clamp=clamp)
+            if exact
+            else response_table.make_response_table_helper(path, clamp=clamp)
+        ),
+    )
 
 
 def resolution_tables(
@@ -290,6 +310,10 @@ def build_graph(df, dataset):
         "varIdx",
         f"ROOT::VecOps::RVec<int> r({NVAR}); for (int i = 0; i < {NVAR}; ++i) r[i] = i; return r;",
     )
+    df = df.Define(
+        "fold", f"wrem::mc_stat_fold(run, luminosityBlock, event, {args.nFolds}, 0)"
+    )
+    axis_fold = mcstat_folds.make_mc_stat_fold_axis(args.nFolds)
     for lam, name in ((1.0, "res_brute"), (args.lambdaLarge, "res_brute_lam10")):
         df = df.Define(
             f"mll_{name}",
@@ -302,6 +326,14 @@ def build_graph(df, dataset):
                 ["etaAbsEta", f"mll_{name}", "varIdx", "weight"],
             )
         )
+        # the same per statistical fold, for the precision of the brute-force templates
+        results.append(
+            df.HistoBoost(
+                f"{name}_folds",
+                [axis_etaAbsEta, axis_mll, axis_var, axis_fold],
+                ["etaAbsEta", f"mll_{name}", "varIdx", "fold", "weight"],
+            )
+        )
 
     dfn = df.Filter(
         f"selPt[0] > {PTLO} && selPt[0] < {PTHI} && selPt[1] > {PTLO} && selPt[1] < {PTHI} && mll > {MLO} && mll < {MHI}"
@@ -309,6 +341,13 @@ def build_graph(df, dataset):
     results.append(
         dfn.HistoBoost(
             "nominal", [axis_etaAbsEta, axis_mll], ["etaAbsEta", "mll", "weight"]
+        )
+    )
+    results.append(
+        dfn.HistoBoost(
+            "nominal_folds",
+            [axis_etaAbsEta, axis_mll, axis_fold],
+            ["etaAbsEta", "mll", "fold", "weight"],
         )
     )
     dfn = muon_calibration.define_matched_gen_muons_kinematics(dfn, gf)
@@ -344,7 +383,10 @@ def build_graph(df, dataset):
         res_helper_splines,
         [f"{gf}_recoPt", f"{gf}_recoEta", f"{gf}_response_weight", "weight"],
     )
-    for tag, th in table_helpers.items():
+    for tag, (exact, th) in table_helpers.items():
+        if exact:
+            dfn = dfn.Define(f"w_{tag}", th, [*kin, "weight"])
+            continue
         dfn = dfn.Define(f"{gf}_rw_{tag}", th, kin)
         dfn = dfn.Define(
             f"w_{tag}",

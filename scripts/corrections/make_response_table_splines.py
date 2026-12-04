@@ -64,6 +64,11 @@ parser.add_argument(
 )
 parser.add_argument("--seed", type=int, default=1)
 parser.add_argument(
+    "--withFpp",
+    action="store_true",
+    help="add fpp = f'' as a sixth column (format version 2)",
+)
+parser.add_argument(
     "--noQsqFactor",
     action="store_true",
     help="g = (f_smeared - f) / dsigmasq without the q^2 factor of the existing helper chain. The "
@@ -127,8 +132,8 @@ def splines(xi, yi):
     return scipy.interpolate.CubicSpline(xi, yi, bc_type="natural")
 
 
-def cell_table(qn, qs, cdfvals, dsigmasq, qfine, step, qsq=True):
-    """(F, f, fp, g, Gv) on qfine[::step] for one (charge, pT, eta) node."""
+def cell_table(qn, qs, cdfvals, dsigmasq, qfine, step, qsq=True, fpp=False):
+    """(F, f, fp, g, Gv[, fpp]) on qfine[::step] for one (charge, pT, eta) node."""
     sn = splines(qn, cdfvals)
     ss = splines(qs, cdfvals)
     # the model clips q to the quantile range [0, 2]
@@ -140,7 +145,10 @@ def cell_table(qn, qs, cdfvals, dsigmasq, qfine, step, qsq=True):
     if qsq:
         g = qfine**2 * g
     Gv = scipy.integrate.cumulative_trapezoid(g, qfine, initial=0.0)
-    return np.stack([F, f, fp, g, Gv], axis=-1)[::step]
+    cols = [F, f, fp, g, Gv]
+    if fpp:
+        cols.append(sn(qc, 3))
+    return np.stack(cols, axis=-1)[::step]
 
 
 def bilinear_quantiles(c, gen_pt, gen_eta, gen_charge):
@@ -211,7 +219,7 @@ def main():
         [c["eta_nodes"] - 0.5 * deta[0], [c["eta_nodes"][-1] + 0.5 * deta[0]]]
     )
 
-    table = np.zeros((1, npt, neta, 2, nq, 5), dtype=np.float32)
+    table = np.zeros((1, npt, neta, 2, nq, 6 if args.withFpp else 5), dtype=np.float32)
     for ich in range(nch):
         for ipt in range(npt):
             for ieta in range(neta):
@@ -223,6 +231,7 @@ def main():
                     qfine,
                     args.fine,
                     qsq=not args.noQsqFactor,
+                    fpp=args.withFpp,
                 )
     F = table[0, ..., 0]
     print(

@@ -22,8 +22,8 @@ parser.add_argument(
     "--responseTables",
     nargs="*",
     default=[],
-    metavar="TAG=PATH",
-    help="response tables (wremnants/production/response_table.py) whose point weights are evaluated as well",
+    metavar="TAG=PATH[,exact][,clamp]",
+    help="response tables tag=path[,exact][,clamp] (wremnants/production/response_table.py) whose point weights are evaluated as well",
 )
 args = parser.parse_args()
 
@@ -72,10 +72,19 @@ _, res_helper_splines = muon_calibration.make_muon_smearing_helpers(
 assert muon_calibration._is_onnx_reweight_helper(res_helper_onnx)
 assert not muon_calibration._is_onnx_reweight_helper(res_helper_splines)
 NVAR = res_helper_onnx.tensor_axes[0].size
+# tag=path[,exact][,clamp]: "chain" tables through the drop-in pair and the spline helper,
+# "exact" ones through ResponseTableResolutionHelper
 table_helpers = {}
 for spec in args.responseTables:
-    tag, path = spec.split("=", 1)
-    table_helpers[tag] = response_table.make_response_table_helper(path)
+    tag, path, exact, clamp = muon_calibration.parse_response_table_spec(spec)
+    table_helpers[tag] = (
+        exact,
+        (
+            muon_calibration.make_table_resolution_helper(path, exact=True, clamp=clamp)
+            if exact
+            else response_table.make_response_table_helper(path, clamp=clamp)
+        ),
+    )
 
 axes = [
     hist.axis.Variable(
@@ -159,7 +168,10 @@ def build_graph(df, dataset):
             res_helper_splines,
             [f"{sel}_recoPt", f"{sel}_recoEta", f"{sel}_response_weight", "unity"],
         )
-        for tag, th in table_helpers.items():
+        for tag, (exact, th) in table_helpers.items():
+            if exact:
+                dfn = dfn.Define(f"w_{tag}", th, [*kin, "unity"])
+                continue
             dfn = dfn.Define(f"{sel}_rw_{tag}", th, kin)
             dfn = dfn.Define(
                 f"w_{tag}",

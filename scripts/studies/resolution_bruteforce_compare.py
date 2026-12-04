@@ -140,6 +140,27 @@ for lo, hi, lab in (
         f"median shape corr O {np.median(corr['onnx'][s]):+.2f} S {np.median(corr['splines'][s]):+.2f}; "
         f"rms yield B {np.sqrt(np.mean(yld['brute'][s] ** 2)) * 1e4:.2f} O {np.sqrt(np.mean(yld['onnx'][s] ** 2)) * 1e4:.2f} S {np.sqrt(np.mean(yld['splines'][s] ** 2)) * 1e4:.2f} e-4"
     )
+# statistical precision of the brute-force mass-like components from the folds
+sig_b10 = None
+if "res_brute_lam10_folds" in out and "nominal_folds" in out:
+    nomf = out["nominal_folds"].get().values()  # eta, mll, fold
+    b10f = out["res_brute_lam10_folds"].get().values()  # eta, mll, var, fold
+    nf = nomf.shape[-1]
+    projf = []
+    for i in range(nf):
+        n_i = nomf[..., i]
+        t_i = b10f[..., i] / args.lambdaLarge + n_i[..., None] * (
+            1 - 1 / args.lambdaLarge
+        )
+        with np.errstate(divide="ignore", invalid="ignore"):
+            r_i = np.where(n_i[..., None] > 0, t_i / n_i[..., None] - 1, 0.0)
+        projf.append(
+            np.einsum("em,emk->k", w * dmc, centre(r_i)) / np.sum(w * dmc**2) * 100.0
+        )
+    projf = np.array(projf)
+    # error of the full-sample component: spread of the folds / sqrt(nfolds)
+    sig_b10 = np.std(projf, axis=0, ddof=1) / np.sqrt(nf)
+
 lines.append("")
 lines.append(
     "Per family against brute force lambda = 10 (B10): mass-like components [MeV/unit] as slope "
@@ -148,7 +169,7 @@ lines.append(
 )
 methods = ["brute10", "brute", "splines", "onnx", *tables]
 lines.append(
-    f"{'family':17s} {'method':>13s} | {'slope':>6s} {'corr':>5s} {'rms':>6s} | {'yld rms':>7s} {'yld mean':>8s} | {'shp corr':>8s} {'shp diff':>8s}"
+    f"{'family':17s} {'method':>13s} | {'slope':>6s} {'(B10 stat)':>9s} {'corr':>5s} {'rms':>6s} | {'yld rms':>7s} {'yld mean':>8s} | {'shp corr':>8s} {'shp diff':>8s}"
 )
 for lo, hi, lab in (
     (0, 24, "0-23 (c)"),
@@ -160,10 +181,29 @@ for lo, hi, lab in (
     b = proj["brute10"][s_]
     for m in methods:
         x = proj[m][s_]
+        slope = np.sum(x * b) / np.sum(b**2)
+        # uncertainty of the slope from the brute-force noise alone
+        dslope = (
+            np.sqrt(np.sum((x - 2 * slope * b) ** 2 * sig_b10[s_] ** 2)) / np.sum(b**2)
+            if sig_b10 is not None
+            else np.nan
+        )
         lines.append(
-            f"{lab:17s} {m:>13s} | {np.sum(x * b) / np.sum(b**2):6.3f} {np.corrcoef(x, b)[0, 1]:+5.2f} "
+            f"{lab:17s} {m:>13s} | {slope:6.3f} +- {dslope:5.3f} {np.corrcoef(x, b)[0, 1]:+5.2f} "
             f"{np.sqrt(np.mean(x**2)):6.3f} | {np.sqrt(np.mean(yld[m][s_] ** 2)) * 1e4:7.2f} {np.mean(yld[m][s_]) * 1e4:+8.2f} | "
             f"{np.median(corr10[m][s_]):+8.2f} {np.median(dsh10[m][s_]):8.2f}"
+        )
+if sig_b10 is not None:
+    lines.append("")
+    for lo, hi, lab in (
+        (0, 24, "0-23 (c)"),
+        (24, 48, "24-47 (mostly a)"),
+        (48, 72, "48-71 (mostly b)"),
+    ):
+        s_ = slice(lo, hi)
+        lines.append(
+            f"{lab:17s}: brute force lambda=10 mass-like rms {np.sqrt(np.mean(proj['brute10'][s_] ** 2)):.4f}, "
+            f"median stat. error {np.median(sig_b10[s_]):.4f} MeV/unit (from {nf} folds)"
         )
 txt = "\n".join(lines)
 print(txt)

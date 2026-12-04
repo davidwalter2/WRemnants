@@ -68,11 +68,13 @@ parser.add_argument(
     "--resolutionFolded",
     nargs="*",
     default=[],
-    metavar="TAG=PATH",
+    metavar="TAG=PATH[,exact][,clamp]",
     help="In addition to the resolution systematic, book folded resolution templates "
     "nominal_muonResolutionSyst_folded_<TAG> from the response table PATH (format of "
     "wremnants/production/response_table.py, class 'all'), with inverse-probability weighting "
-    "for the reconstructed-pT window",
+    "for the reconstructed-pT window. ',exact' uses the exact first-order formula (6-column "
+    "tables) instead of g/Gv, ',clamp' the nearest table node outside the generated-pT range "
+    "instead of no weight",
 )
 parser.add_argument(
     "--resolutionFoldedPWindowFloor",
@@ -697,9 +699,13 @@ bias_helper = (
 
 folded_resolution_helpers = {}
 for spec in args.resolutionFolded:
-    tag, path = spec.split("=", 1)
+    tag, path, exact, clamp = muon_calibration.parse_response_table_spec(spec)
     folded_resolution_helpers[tag] = muon_calibration.make_folded_resolution_helper(
-        path, axis_pt, pwindow_floor=args.resolutionFoldedPWindowFloor
+        path,
+        axis_pt,
+        pwindow_floor=args.resolutionFoldedPWindowFloor,
+        exact=exact,
+        clamp=clamp,
     )
 
 (
