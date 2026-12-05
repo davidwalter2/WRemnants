@@ -94,6 +94,10 @@ S2F = {
     m: sum(out[f"sumw2_{m}_mu{n}"].get().values(flow=True) for n in range(2))
     for m in METHODS
 }
+# flow=True also adds the flow bins of the variation axis, if it has them
+for m in METHODS:
+    if SF[m].shape[-1] == nvar + 2:
+        SF[m], S2F[m] = SF[m][..., 1:-1], S2F[m][..., 1:-1]
 ptF = np.concatenate([[-np.inf], ptedges, [np.inf]])  # flow bins included
 ranges = [(-np.inf, 56.0), (56.0, 80.0), (80.0, np.inf)]
 lines.append("")
