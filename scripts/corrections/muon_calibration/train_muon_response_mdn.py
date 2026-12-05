@@ -309,6 +309,7 @@ def build_model(torch, K=16, hidden=256, layers=4, nfourier=0):
                 h[:, 2 * self.K :],
             )
             logsig = 6.0 * torch.tanh(raw / 6.0)  # sigma in [e^-6, e^6] in units of s0
+            mu = 30.0 * torch.tanh(mu / 30.0)  # means within +-30 s0
             return torch.log_softmax(logit, dim=-1), mu, logsig
 
     return MDN()
@@ -336,11 +337,15 @@ def mixture_terms(torch, logpi, mu, logsig, t):
 
 
 def log_norm(torch, logpi, mu, logsig, tlo, thi):
-    sig = torch.exp(logsig)
-    P = torch.special.ndtr((thi[:, None] - mu) / sig) - torch.special.ndtr(
-        (tlo[:, None] - mu) / sig
+    """log of the mixture mass inside the window, in float64 (the difference of two CDFs)"""
+    dt = torch.float64
+    sig = torch.exp(logsig.to(dt))
+    m = mu.to(dt)
+    P = torch.special.ndtr((thi.to(dt)[:, None] - m) / sig) - torch.special.ndtr(
+        (tlo.to(dt)[:, None] - m) / sig
     )
-    return torch.log((torch.exp(logpi) * P).sum(-1).clamp_min(1e-300))
+    z = (torch.exp(logpi.to(dt)) * P).sum(-1).clamp_min(1e-300)
+    return torch.log(z).to(logpi.dtype)
 
 
 def eval_batch(torch, model, grid_t, b, want_derivs=False):
@@ -637,6 +642,7 @@ def main():
     best = (math.inf, None)
     t0 = time.time()
     step = 0
+    nbad = 0
     for ep in range(1, args.epochs + 1):
         order = rng.permutation(nblk)
         run, nrun, done = 0.0, 0, 0
@@ -662,7 +668,21 @@ def main():
                 loss = -logf.mean()
                 opt.zero_grad(set_to_none=True)
                 loss.backward()
-                torch.nn.utils.clip_grad_norm_(model.parameters(), 10.0)
+                gn = torch.nn.utils.clip_grad_norm_(model.parameters(), 10.0)
+                if not (torch.isfinite(loss) and torch.isfinite(gn)):
+                    nbad += 1
+                    bad = ~torch.isfinite(logf)
+                    print(
+                        f"  non-finite step {step} (loss {float(loss)}, grad norm {float(gn)}): {int(bad.sum())} rows,"
+                        f" e.g. genpt {b['genpt'][bad][:3].tolist()} geneta {b['geneta'][bad][:3].tolist()} q {b['q'][bad][:3].tolist()}",
+                        flush=True,
+                    )
+                    if nbad > 20:
+                        raise RuntimeError("too many non-finite steps")
+                    opt.zero_grad(set_to_none=True)
+                    sched.step()
+                    step += 1
+                    continue
                 opt.step()
                 sched.step()
                 step += 1
