@@ -88,7 +88,7 @@ for spec in args.responseTables:
 
 axes = [
     hist.axis.Variable(
-        [5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 60, 80, 100, 200], name="genPt"
+        [5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 56, 60, 80, 100, 200], name="genPt"
     ),
     hist.axis.Regular(24, -2.4, 2.4, name="genEta"),
     hist.axis.Variable(

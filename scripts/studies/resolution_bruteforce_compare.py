@@ -31,6 +31,11 @@ p.add_argument(
 )
 p.add_argument("--lambdaLarge", type=float, default=10.0)
 p.add_argument("--noPerVariation", action="store_true")
+p.add_argument(
+    "--reference",
+    default="bsym10",
+    help="reference for the per-family summary: brute10 (one-sided, lambda=10), bsym<L> (symmetric) or brute<L>",
+)
 args = p.parse_args()
 os.makedirs(args.outpath, exist_ok=True)
 wd = os.path.dirname(os.path.abspath(__file__))
@@ -49,12 +54,41 @@ T = {
     "brute10": out["res_brute_lam10"].get().values() / args.lambdaLarge
     + nom[..., None] * (1 - 1 / args.lambdaLarge),  # rescaled to one unit
 }
+# further brute-force scales (--bruteLambdas): one-sided "brute<L>" and, where -L exists too, the symmetric
+# difference "bsym<L>" = nom + [T(+L) - T(-L)] / (2 L), the linear response without the O(L^2) term
+brute_hists = {}  # method -> (hist(s), how to make the one-unit template)
+for k in out.keys():
+    if not k.startswith("res_brute_lam") or k.endswith("_folds") or k.endswith("m"):
+        continue
+    L = float(k[len("res_brute_lam") :])
+    tag = f"{L:g}"
+    if L != args.lambdaLarge:
+        brute_hists[f"brute{tag}"] = (k, None, L)
+    if f"{k}m" in out:
+        brute_hists[f"bsym{tag}"] = (k, f"{k}m", L)
+brute_hists["brute10"] = ("res_brute_lam10", None, args.lambdaLarge)
+
+
+def unit_template(n, tp, tm, L):
+    """one-unit template from the brute force at +L (and -L)"""
+    if tm is None:
+        return tp / L + n[..., None] * (1 - 1 / L)
+    return n[..., None] + (tp - tm) / (2 * L)
+
+
+for m, (kp, km, L) in brute_hists.items():
+    T[m] = unit_template(
+        nom, out[kp].get().values(), None if km is None else out[km].get().values(), L
+    )
 # point-weight templates of response tables (resolution_bruteforce_templates.py --responseTables)
-known = {"res_brute", "res_onnx", "res_splines", "res_brute_lam10"}
+known = {"res_brute", "res_onnx", "res_splines"}
 tables = [
     k[len("res_") :]
     for k in out.keys()
-    if k.startswith("res_") and k not in known and not k.endswith("_folds")
+    if k.startswith("res_")
+    and k not in known
+    and not k.endswith("_folds")
+    and not k.startswith("res_brute_lam")
 ]
 for t in tables:
     T[t] = out[f"res_{t}"].get().values()
@@ -142,37 +176,84 @@ for lo, hi, lab in (
         f"median shape corr O {np.median(corr['onnx'][s]):+.2f} S {np.median(corr['splines'][s]):+.2f}; "
         f"rms yield B {np.sqrt(np.mean(yld['brute'][s] ** 2)) * 1e4:.2f} O {np.sqrt(np.mean(yld['onnx'][s] ** 2)) * 1e4:.2f} S {np.sqrt(np.mean(yld['splines'][s] ** 2)) * 1e4:.2f} e-4"
     )
-# statistical precision of the brute-force mass-like components from the folds
-sig_b10 = None
-if "res_brute_lam10_folds" in out and "nominal_folds" in out:
+# statistical precision from the folds: per fold f the one-unit template of every method that has folds
+# (brute force: *_folds; reweighting / tables: res_<m>_folds with --foldWeights). The error of a full-sample
+# quantity is the spread of its fold values / sqrt(nfolds); slopes are linearised in the fold deviations of
+# both the method and the reference, so correlations (same events) are included.
+projf, yldf = {}, {}
+if "nominal_folds" in out:
     nomf = out["nominal_folds"].get().values()  # eta, mll, fold
-    b10f = out["res_brute_lam10_folds"].get().values()  # eta, mll, var, fold
     nf = nomf.shape[-1]
-    projf = []
-    for i in range(nf):
-        n_i = nomf[..., i]
-        t_i = b10f[..., i] / args.lambdaLarge + n_i[..., None] * (
-            1 - 1 / args.lambdaLarge
-        )
-        with np.errstate(divide="ignore", invalid="ignore"):
-            r_i = np.where(n_i[..., None] > 0, t_i / n_i[..., None] - 1, 0.0)
-        projf.append(
-            np.einsum("em,emk->k", w * dmc, centre(r_i)) / np.sum(w * dmc**2) * 100.0
-        )
-    projf = np.array(projf)
-    # error of the full-sample component: spread of the folds / sqrt(nfolds)
-    sig_b10 = np.std(projf, axis=0, ddof=1) / np.sqrt(nf)
+    fh = {"brute": ("res_brute", None, 1.0), **brute_hists}
+    for m in rel:
+        if m in fh:
+            kp, km, L = fh[m]
+            if f"{kp}_folds" not in out or (
+                km is not None and f"{km}_folds" not in out
+            ):
+                continue
+            tpf = out[f"{kp}_folds"].get().values()
+            tmf = None if km is None else out[f"{km}_folds"].get().values()
+            get = lambda i: unit_template(
+                nomf[..., i], tpf[..., i], None if tmf is None else tmf[..., i], L
+            )
+        elif f"res_{m}_folds" in out:
+            tf = out[f"res_{m}_folds"].get().values()  # eta, mll, fold, var
+            get = lambda i: tf[:, :, i, :]
+        else:
+            continue
+        pf, yf = [], []
+        for i in range(nf):
+            n_i = nomf[..., i]
+            with np.errstate(divide="ignore", invalid="ignore"):
+                r_i = np.where(n_i[..., None] > 0, get(i) / n_i[..., None] - 1, 0.0)
+            pf.append(
+                np.einsum("em,emk->k", w * dmc, centre(r_i))
+                / np.sum(w * dmc**2)
+                * 100.0
+            )
+            yf.append(np.einsum("em,emk->k", n_i, r_i) / n_i.sum())
+        projf[m], yldf[m] = np.array(pf), np.array(yf)
+sig = {m: np.std(projf[m], axis=0, ddof=1) / np.sqrt(nf) for m in projf}
 
+ref = args.reference if args.reference in rel else "brute10"
+
+
+def slope_and_err(m, s_):
+    x, b = proj[m][s_], proj[ref][s_]
+    S = np.sum(x * b) / np.sum(b**2)
+    if ref not in projf:
+        return S, np.nan
+    db = projf[ref][:, s_] - b
+    dx = projf[m][:, s_] - x if m in projf else np.zeros_like(db)
+    dS = (np.sum(b * dx, axis=1) + np.sum((x - 2 * S * b) * db, axis=1)) / np.sum(b**2)
+    return S, np.std(dS, ddof=1) / np.sqrt(len(dS))
+
+
+corrR = {
+    m: np.einsum("em,emk->k", w, shp[m] * shp[ref])
+    / np.sqrt(norm2(shp[m]) * norm2(shp[ref]))
+    for m in rel
+}
+dshR = {m: np.sqrt(norm2(shp[m] - shp[ref]) / norm2(shp[ref])) for m in rel}
 lines.append("")
 lines.append(
-    "Per family against brute force lambda = 10 (B10): mass-like components [MeV/unit] as slope "
-    "sum(X B10)/sum(B10^2) and correlation, rms; yield change rms and mean [1e-4]; median shape corr and "
-    "median |shape diff|/|B10 shape|"
+    f"Per family against the reference {ref}: mass-like components [MeV/unit] as slope sum(X R)/sum(R^2) with "
+    "its statistical error (folds, method and reference), correlation, rms; yield change rms, mean and the "
+    "median fold error of the yield change [1e-4]; median shape corr and median |shape diff|/|R shape|"
 )
-methods = ["brute10", "brute", "splines", "onnx", *tables]
+methods = [
+    ref,
+    *sorted(m for m in brute_hists if m != ref),
+    "brute",
+    "splines",
+    "onnx",
+    *tables,
+]
 lines.append(
-    f"{'family':17s} {'method':>13s} | {'slope':>6s} {'(B10 stat)':>9s} {'corr':>5s} {'rms':>6s} | {'yld rms':>7s} {'yld mean':>8s} | {'shp corr':>8s} {'shp diff':>8s}"
+    f"{'family':17s} {'method':>13s} | {'slope':>6s} {'stat':>8s} {'corr':>5s} {'rms':>6s} | {'yld rms':>7s} {'yld mean':>8s} {'yld err':>7s} | {'shp corr':>8s} {'shp diff':>8s}"
 )
+summary = {}
 for lo, hi, lab in (
     (0, 24, "0-23 (c)"),
     (24, 48, "24-47 (mostly a)"),
@@ -180,22 +261,22 @@ for lo, hi, lab in (
     (0, 72, "all"),
 ):
     s_ = slice(lo, hi)
-    b = proj["brute10"][s_]
+    b = proj[ref][s_]
     for m in methods:
         x = proj[m][s_]
-        slope = np.sum(x * b) / np.sum(b**2)
-        # uncertainty of the slope from the brute-force noise alone
-        dslope = (
-            np.sqrt(np.sum((x - 2 * slope * b) ** 2 * sig_b10[s_] ** 2)) / np.sum(b**2)
-            if sig_b10 is not None
+        S, dS = slope_and_err(m, s_)
+        ye = (
+            np.median(np.std(yldf[m][:, s_], axis=0, ddof=1) / np.sqrt(nf)) * 1e4
+            if m in yldf
             else np.nan
         )
+        summary[(lab, m)] = (S, dS, np.corrcoef(x, b)[0, 1])
         lines.append(
-            f"{lab:17s} {m:>13s} | {slope:6.3f} +- {dslope:5.3f} {np.corrcoef(x, b)[0, 1]:+5.2f} "
-            f"{np.sqrt(np.mean(x**2)):6.3f} | {np.sqrt(np.mean(yld[m][s_] ** 2)) * 1e4:7.2f} {np.mean(yld[m][s_]) * 1e4:+8.2f} | "
-            f"{np.median(corr10[m][s_]):+8.2f} {np.median(dsh10[m][s_]):8.2f}"
+            f"{lab:17s} {m:>13s} | {S:6.3f} +- {dS:5.3f} {np.corrcoef(x, b)[0, 1]:+5.2f} "
+            f"{np.sqrt(np.mean(x**2)):6.3f} | {np.sqrt(np.mean(yld[m][s_] ** 2)) * 1e4:7.2f} {np.mean(yld[m][s_]) * 1e4:+8.2f} {ye:7.2f} | "
+            f"{np.median(corrR[m][s_]):+8.2f} {np.median(dshR[m][s_]):8.2f}"
         )
-if sig_b10 is not None:
+if ref in sig:
     lines.append("")
     for lo, hi, lab in (
         (0, 24, "0-23 (c)"),
@@ -204,9 +285,31 @@ if sig_b10 is not None:
     ):
         s_ = slice(lo, hi)
         lines.append(
-            f"{lab:17s}: brute force lambda=10 mass-like rms {np.sqrt(np.mean(proj['brute10'][s_] ** 2)):.4f}, "
-            f"median stat. error {np.median(sig_b10[s_]):.4f} MeV/unit (from {nf} folds)"
+            f"{lab:17s}: reference {ref} mass-like rms {np.sqrt(np.mean(proj[ref][s_] ** 2)):.4f}, "
+            f"median stat. error {np.median(sig[ref][s_]):.4f} MeV/unit (from {nf} folds)"
         )
+# clipped muons of the brute force at negative sigma^2 + lambda delta_k
+clips = sorted(k for k in out.keys() if k.startswith("clip_"))
+if clips:
+    lines.append("")
+    nsel = None
+    if "nosmear" in out:
+        hn = out["nosmear"].get().values()
+        nsel = 2 * hn.sum()
+        lines.append(
+            f"selected muons (pre-cut, 2 per event): {nsel:.0f}; without nominal smearing (sigma^2 <= 0, never "
+            f"varied): {np.sum(hn * np.arange(3)) / nsel:.2e}"
+        )
+    for c in clips:
+        hc = out[c].get().values()  # var, nclip
+        n = hc @ np.arange(3)
+        fr = n / nsel if nsel else n
+        per = " ".join(
+            f"{lab} max {fr[lo:hi].max():.2e} mean {fr[lo:hi].mean():.2e} (#var>0: {np.sum(n[lo:hi] > 0)})"
+            for lo, hi, lab in ((0, 24, "c"), (24, 48, "a"), (48, 72, "b"))
+        )
+        lines.append(f"{c:14s} clipped muon fraction per variation: {per}")
+        lines.append("    counts " + " ".join(f"{int(v)}" for v in n))
 txt = "\n".join(lines)
 print(txt)
 open(f"{args.outpath}/bruteforce_comparison.txt", "w").write(txt + "\n")
@@ -215,6 +318,7 @@ np.savez(
     f"{args.outpath}/bruteforce_comparison.npz",
     **{f"proj_{m}": proj[m] for m in proj},
     **{f"yield_{m}": yld[m] for m in yld},
+    **{f"projfolds_{m}": projf[m] for m in projf},
 )
 
 # summary figure

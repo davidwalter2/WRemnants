@@ -12,7 +12,12 @@ All cuts are re-applied on the varied momenta, so migrations across the pt cuts 
 On the same events and selection the script fills
   nominal                          etaAbsEta x mll
   res_onnx / res_splines           etaAbsEta x mll x variation, reweighting with the histmaker helpers
-  res_brute / res_brute_lam10      etaAbsEta x mll x variation, re-smeared, lambda = 1 and 10 (linearity check)
+  res_brute / res_brute_lam<L>     etaAbsEta x mll x variation, re-smeared with lambda = 1 / L (--bruteLambdas, default
+                                   1 10); negative lambda -> res_brute_lam<|L|>m. The symmetric difference
+                                   [T(+L) - T(-L)] / (2 L) is the linear response without the O(L^2) term
+  clip_lam<L>[m]                   variation x nclip: per event, the number of selected muons (0-2) for which
+                                   sigma^2 + lambda delta_k < 0 and the varied sigma^2 is clipped at zero
+  nosmear                          number of selected muons with sigma^2 <= 0 (no nominal smearing, no variation)
   res_<tag>                        etaAbsEta x mll x variation, point weights of the response table <tag>
                                    (--responseTables tag=path), through the same helper as res_splines
 
@@ -31,6 +36,18 @@ parser.add_argument(
     type=float,
     default=10.0,
     help="scale of delta_k for the linearity check",
+)
+parser.add_argument(
+    "--bruteLambdas",
+    type=float,
+    nargs="+",
+    default=None,
+    help="scales lambda of delta_k for the brute-force templates (default: 1 and --lambdaLarge)",
+)
+parser.add_argument(
+    "--foldWeights",
+    action="store_true",
+    help="also fill the reweighting / table templates per statistical fold (res_<m>_folds)",
 )
 parser.add_argument(
     "--nFolds",
@@ -207,6 +224,28 @@ ROOT::VecOps::RVec<double> mll_var(double lam, const ROOT::VecOps::RVec<float> &
   }
   return res;
 }
+// per variation, the number of muons whose varied sigma^2 = sigma^2 + lam delta_k is negative (clipped at 0)
+ROOT::VecOps::RVec<int> nclip(double lam, const ROOT::VecOps::RVec<float> &rawpt, const ROOT::VecOps::RVec<float> &eta) {
+  ROOT::VecOps::RVec<int> res(nvar, 0);
+  for (std::size_t j = 0; j < rawpt.size(); ++j) {
+    const int i = ieta(eta[j]);
+    const double s2n = s2p(pdata, i, rawpt[j]);
+    const double sig2 = s2n - s2p(pmc, i, rawpt[j]);
+    if (!(sig2 > 0.)) continue;
+    for (int k = 0; k < nvar; ++k)
+      if (sig2 + lam * (s2var(i, k, rawpt[j]) - s2n) < 0.) ++res[k];
+  }
+  return res;
+}
+// number of muons without nominal smearing (sigma^2 <= 0)
+int nnosmear(const ROOT::VecOps::RVec<float> &rawpt, const ROOT::VecOps::RVec<float> &eta) {
+  int n = 0;
+  for (std::size_t j = 0; j < rawpt.size(); ++j) {
+    const int i = ieta(eta[j]);
+    if (!(s2p(pdata, i, rawpt[j]) - s2p(pmc, i, rawpt[j]) > 0.)) ++n;
+  }
+  return n;
+}
 }
 """)
 ROOT.bfres.set(
@@ -314,7 +353,34 @@ def build_graph(df, dataset):
         "fold", f"wrem::mc_stat_fold(run, luminosityBlock, event, {args.nFolds}, 0)"
     )
     axis_fold = mcstat_folds.make_mc_stat_fold_axis(args.nFolds)
-    for lam, name in ((1.0, "res_brute"), (args.lambdaLarge, "res_brute_lam10")):
+    lambdas = (
+        args.bruteLambdas if args.bruteLambdas is not None else [1.0, args.lambdaLarge]
+    )
+    df = df.DefinePerSample("unitw", "1.0")
+    axis_nclip = hist.axis.Integer(0, 3, name="nclip", underflow=False, overflow=False)
+    df = df.Define("nnosmear", "bfres::nnosmear(selRawPt, selEta)")
+    results.append(
+        df.HistoBoost(
+            "nosmear",
+            [hist.axis.Integer(0, 3, name="nnosmear", underflow=False, overflow=False)],
+            ["nnosmear", "unitw"],
+        )
+    )
+    for lam in lambdas:
+        name = (
+            "res_brute"
+            if lam == 1.0
+            else f"res_brute_lam{abs(lam):g}{'m' if lam < 0 else ''}"
+        )
+        cname = name.replace("res_brute", "clip") if lam != 1.0 else "clip_lam1"
+        df = df.Define(f"nclip_{name}", f"bfres::nclip({lam}, selRawPt, selEta)")
+        results.append(
+            df.HistoBoost(
+                cname,
+                [axis_var, axis_nclip],
+                ["varIdx", f"nclip_{name}", "unitw"],
+            )
+        )
         df = df.Define(
             f"mll_{name}",
             f"bfres::mll_var({lam}, selRawPt, selSmPt, selPt, selEta, mll, {PTLO}, {PTHI}, {MLO}, {MHI})",
@@ -403,6 +469,16 @@ def build_graph(df, dataset):
                 storage=hist.storage.Double(),
             )
         )
+        if args.foldWeights:
+            results.append(
+                dfn.HistoBoost(
+                    f"res_{m}_folds",
+                    [axis_etaAbsEta, axis_mll, axis_fold],
+                    ["etaAbsEta", "mll", "fold", f"w_{m}"],
+                    tensor_axes=res_helper_onnx.tensor_axes,
+                    storage=hist.storage.Double(),
+                )
+            )
     return results, weightsum
 
 

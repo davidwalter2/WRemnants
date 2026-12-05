@@ -84,6 +84,38 @@ for lo, hi in ((0, 24), (24, 48), (48, 72)):
             f"variations {lo}-{hi - 1} {m:13s}: mean <w>-1 {np.mean(d) * 1e4:+.2f}e-4, rms <w>-1 {np.sqrt(np.mean(d**2)) * 1e4:.2f}e-4, max |.| {np.abs(d).max() * 1e4:.2f}e-4, median stat unc {np.median(r[m][1][lo:hi]) * 1e4:.2f}e-4"
         )
 
+# per family and generated-pT range (e.g. the range of the response-table nodes), including the pT flow bins
+cntF = sum(out[f"count_mu{n}"].get().values(flow=True) for n in range(2))
+SF = {
+    m: sum(out[f"sumw_{m}_mu{n}"].get().values(flow=True) for n in range(2))
+    for m in METHODS
+}
+S2F = {
+    m: sum(out[f"sumw2_{m}_mu{n}"].get().values(flow=True) for n in range(2))
+    for m in METHODS
+}
+ptF = np.concatenate([[-np.inf], ptedges, [np.inf]])  # flow bins included
+ranges = [(-np.inf, 56.0), (56.0, 80.0), (80.0, np.inf)]
+lines.append("")
+lines.append(
+    "rms over the variations of a family of <w_k> - 1 [1e-4] (median stat. unc.), per generated-pT range:"
+)
+for lo, hi in ranges:
+    if not (np.isin(lo, ptF) and np.isin(hi, ptF)):
+        lines.append(f"  pT range {lo}-{hi} not on the genPt edges")
+        continue
+    sel = (ptF[:-1] >= lo) & (ptF[1:] <= hi)
+    n = cntF[sel].sum()
+    for m in METHODS:
+        s = SF[m][sel].sum(axis=(0, 1, 2))
+        s2 = S2F[m][sel].sum(axis=(0, 1, 2))
+        mu = s / n - 1
+        err = np.sqrt(np.maximum((s2 / n - (s / n) ** 2) / n, 0))
+        fam = " ".join(
+            f"{lab} {np.sqrt(np.mean(mu[a:b] ** 2)) * 1e4:6.2f} ({np.median(err[a:b]) * 1e4:4.2f})"
+            for a, b, lab in ((0, 24, "c"), (24, 48, "a"), (48, 72, "b"))
+        )
+        lines.append(f"  genPt {lo:>5g}-{hi:<5g} ({int(n):9d} mu) {m:13s}: {fam}")
 if args.templates:
     yO, yS = [], []
     for ln in open(args.templates):
