@@ -439,7 +439,7 @@ def parse_args():
     p.add_argument(
         "--etaFourier",
         type=int,
-        default=0,
+        default=24,
         help="add sin/cos of k pi eta/2.4, k = 1..N, to the inputs",
     )
     p.add_argument("--epochs", type=int, default=10)
