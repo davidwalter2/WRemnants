@@ -142,7 +142,7 @@ def prepare_one(job):
     if not os.path.exists(out):
         o, n = load_shard(fn)
         procs, cnt = np.unique(o["proc"], return_counts=True)
-        tmp = out + ".tmp.npz"
+        tmp = out + f".{os.getpid()}.tmp.npz"
         np.savez(tmp, nrows=np.int64(n), procs=procs, proc_counts=cnt, **pack(o))
         os.replace(tmp, out)
     return out
@@ -480,6 +480,23 @@ def main():
     args = parse_args()
     files = sorted(set(sum((glob.glob(g) for g in args.inputs), [])))
     files = [f for f in files if not f.endswith(".tmp.npz")]
+    # shards of a directory with a manifest: only the finished ones it lists
+    keep, manifests = [], {}
+    for f in files:
+        man = os.path.join(os.path.dirname(f), "manifest.json")
+        if os.path.exists(man):
+            if man not in manifests:
+                with open(man) as fm:
+                    manifests[man] = set(json.load(fm).get("shards", {}))
+            if os.path.basename(f) not in manifests[man]:
+                continue
+        keep.append(f)
+    if len(keep) < len(files):
+        print(
+            f"{len(files) - len(keep)} shards not (yet) in their manifest are skipped",
+            flush=True,
+        )
+    files = keep
     d, nrows_raw, proc_counts = load_all(files, args.cacheDir, args.nproc)
     if args.prepareOnly:
         return
