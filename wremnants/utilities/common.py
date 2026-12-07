@@ -37,6 +37,10 @@ xsec_Upsilon2SToMuMuFilterPt20 = 31.41  # 75.27 nb x 2.162% x 1.93%
 xsec_Upsilon3SToMuMuFilterPt20 = 42.96  # 43.33 nb x 4.547% x 2.18%
 xsec_JPsiToMuMuFilterPt20 = 539.9  # 1223 nb x 0.7404% x 5.961%
 xsec_Psi2SToMuMuFilterPt20 = 14.75  # 102.1 nb x 1.806% x 0.80%
+# 2 m_mu < m < 2 GeV, Born pT(ll) > 10 GeV, largeptscales 1: gridpack 38.90 nb x LHE
+# pre-selection (13.28%) x GEN filter (9.14%, muon pT > 20 GeV, |eta| < 2.5), from the event
+# counts (weight signs) of 48434 production jobs
+xsec_DYJetsToMuMuMass0p2to2BornPt10MuFilterPt20 = 472.13
 
 xsec_WW = 118.7
 xsec_WZ = 47.13  # from https://twiki.cern.ch/twiki/bin/view/CMS/SummaryTable1G25ns
