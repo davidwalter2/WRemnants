@@ -31,6 +31,15 @@ parser, initargs = parsing.common_parser(analysis_label)
 parser.add_argument("--outdir", required=True)
 parser.add_argument("--filesPerShard", type=int, default=40)
 parser.add_argument("--minGenPt", type=float, default=9.0)
+parser.add_argument(
+    "--nonVCorrections",
+    choices=["asV", "analysis"],
+    default="asV",
+    help="muon corrections for samples not in samples.vprocs (top, diboson, photon-induced): "
+    "'asV' applies the W/Z treatment (--muonCorrMC + smearing) so that the response is "
+    "comparable with the W/Z set; 'analysis' keeps define_corrected_muons as is (uncorrected "
+    "standard-reco Muon_pt, smeared)",
+)
 args = parser.parse_args()
 
 import datetime
@@ -43,7 +52,7 @@ import numpy as np
 import ROOT
 import uproot
 
-from wremnants.production import muon_calibration, nano_compat
+from wremnants.production import muon_calibration, muon_selections, nano_compat
 from wremnants.production.datasets.dataset_tools import getDatasets
 from wums import logging
 
@@ -57,7 +66,38 @@ PROCS = {
     "Wplustaunu_2016PostVFP": (3, "Wplustaunu"),
     "Wminustaunu_2016PostVFP": (4, "Wminustaunu"),
     "Ztautau_2016PostVFP": (5, "Ztautau"),
+    # additional samples (261208_extraMC)
+    "TTLeptonic_2016PostVFP": (6, "TTLeptonic"),
+    "TTSemileptonic_2016PostVFP": (7, "TTSemileptonic"),
+    "SingleTschanLepDecays_2016PostVFP": (8, "SingleTschanLepDecays"),
+    "SingleTtWAntitop_2016PostVFP": (9, "SingleTtWAntitop"),
+    "SingleTtWTop_2016PostVFP": (10, "SingleTtWTop"),
+    "SingleTtchanAntitop_2016PostVFP": (11, "SingleTtchanAntitop"),
+    "SingleTtchanTop_2016PostVFP": (12, "SingleTtchanTop"),
+    "WWTo2L2Nu_2016PostVFP": (13, "WWTo2L2Nu"),
+    "WWTo1L1Nu2Q_2016PostVFP": (14, "WWTo1L1Nu2Q"),
+    "WZTo3LNu_2016PostVFP": (15, "WZTo3LNu"),
+    "WZTo2Q2L_2016PostVFP": (16, "WZTo2Q2L"),
+    "WZTo1L1Nu2Q_2016PostVFP": (17, "WZTo1L1Nu2Q"),
+    "ZZTo2L2Nu_2016PostVFP": (18, "ZZTo2L2Nu"),
+    "ZZTo2Q2L_2016PostVFP": (19, "ZZTo2Q2L"),
+    "GGToLL_2016PostVFP": (20, "GGToLL"),
+    "QGToDYQTo2Mu_2016PostVFP": (21, "QGToDYQTo2Mu"),
+    "QGToWQToMuNu_2016PostVFP": (22, "QGToWQToMuNu"),
 }
+# samples outside samples.vprocs get corr_type "none" in define_corrected_muons; with
+# --nonVCorrections asV they are corrected through a stand-in V dataset name
+V_STANDIN = "Zmumu_2016PostVFP"
+
+
+def corr_dataset(dataset):
+    if dataset.name in samples.vprocs or args.nonVCorrections == "analysis":
+        return dataset
+    from types import SimpleNamespace
+
+    return SimpleNamespace(name=V_STANDIN, is_data=dataset.is_data)
+
+
 SELECTION = (
     "closureMuons = Muon_looseId && |Muon_dxybs| < 0.05 && Muon_correctedCharge != -99 && "
     "|Muon_correctedEta| < 2.4; CVH gen match (Muon_cvhGenPartIdx, status-1 gen muon, dR<0.1) "
@@ -160,6 +200,17 @@ PER_MUON = {
     ),
     "pfreliso04": (f"Muon_pfRelIso04_all[{M}]", np.float32),
     "dxybs": (f"Muon_dxybs[{M}]", np.float32),
+    # isolation of the default analysis cut (--isolationDefinition iso04vtxAgn)
+    "iso04vtxagn": (f"Muon_vtxAgnPfRelIso04_all[{M}]", np.float32),
+    # analysis trigger match: event passes the HLT paths of the era and the muon (corrected
+    # eta, phi) is within dR < 0.3 of a goodMuonTriggerCandidate trigger object
+    "trigmatch": (
+        f"ROOT::VecOps::RVec<int> r; for (auto i : ROOT::VecOps::Nonzero({M})) "
+        f"r.push_back(({muon_selections.hlt_string(args.era)}) && wrem::hasTriggerMatch("
+        "Muon_correctedEta[i], Muon_correctedPhi[i], TrigObj_eta[trainGoodTrigObjs], "
+        "TrigObj_phi[trainGoodTrigObjs])); return r;",
+        np.bool_,
+    ),
 }
 PER_EVENT = {
     "wsign": ("genWeight > 0 ? 1 : (genWeight < 0 ? -1 : 0)", np.int8),
@@ -176,7 +227,7 @@ def build(files, dataset):
         mc_calibration_helper,
         jpsi_helper,
         args,
-        dataset,
+        corr_dataset(dataset),
         smearing_helper,
         bias_helper,
     )
@@ -197,8 +248,12 @@ def build(files, dataset):
         "return r;",
     )
     df = df.Filter(f"ROOT::VecOps::Any({M})")
+    df = df.Define(
+        "trainGoodTrigObjs",
+        f"wrem::goodMuonTriggerCandidate<wrem::Era::Era_{args.era}>(TrigObj_id,TrigObj_filterBits)",
+    )
     df = df.Define(f"{M}_idx", f"{idx}[{M}]")
-    raw = raw_pt_column(dataset)
+    raw = raw_pt_column(corr_dataset(dataset))
     if "Muon_smearedPt" not in [str(c) for c in df.GetDefinedColumnNames()]:
         raise RuntimeError("Smearing not defined: recopt_nom would not be smeared")
     names = []
@@ -249,6 +304,15 @@ manifest.update(
         "qopr_*": "wrem::qopRatioRecoGen(recopt_*, recoeta, Muon_correctedCharge, gen idx): "
         "[q/(pt cosh eta)]_reco / [q/(pt cosh eta)]_gen, negative for charge flip",
         "npix": "Muon_cvhidealNValidPixelHits",
+        "iso04vtxagn": "Muon_vtxAgnPfRelIso04_all (default analysis isolation)",
+        "trigmatch": "HLT_IsoTkMu24 || HLT_IsoMu24 (era hlt_string) && wrem::hasTriggerMatch("
+        "corrected eta/phi, goodMuonTriggerCandidate TrigObj, dR<0.3)",
+        "non-V corrections": f"{args.nonVCorrections}: samples outside samples.vprocs "
+        + (
+            f"corrected as {V_STANDIN} (same --muonCorrMC + smearing as W/Z)"
+            if args.nonVCorrections == "asV"
+            else "as in define_corrected_muons"
+        ),
         "wsign": "sign(genWeight)",
         "gen*": "GenPart at Muon_cvhGenPartIdx; gencharge from pdgId",
     },
