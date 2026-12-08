@@ -1363,6 +1363,10 @@ public:
       const double qopgen = genCharge * 1. / (genPt * std::cosh(genEta));
 
       const double dweightdqop = response_weights[i].first;
+      // muons without a response weight (not matched to a generated muon or
+      // outside the range of the response model) keep the weight 1
+      const bool hasResponse =
+          response_weights[i].first != 0. || response_weights[i].second != 0.;
       const auto &params = get_tensor(recEta);
       out_tensor_t delta_qop;
       out_tensor_t jacobian;
@@ -1378,7 +1382,8 @@ public:
         for (std::ptrdiff_t idownup = 0; idownup < 2; ++idownup) {
           const double dir = idownup == 0 ? -1. : 1.;
           delta_qop(ivar, idownup) = recoQopUnc * dir;
-          jacobian(ivar, idownup) = recoQopUncDerivative * dir;
+          jacobian(ivar, idownup) =
+              hasResponse ? recoQopUncDerivative * dir : 0.;
         }
       }
 
@@ -1436,6 +1441,10 @@ public:
       const double qopgen = genCharge * 1. / (genPt * std::cosh(genEta));
 
       const double &dweightdqop = response_weights[i].first;
+      // muons without a response weight (not matched to a generated muon or
+      // outside the range of the response model) keep the weight 1
+      const bool hasResponse =
+          response_weights[i].first != 0. || response_weights[i].second != 0.;
 
       out_tensor_chip_t delta_qop;
       out_tensor_chip_t jacobian;
@@ -1470,7 +1479,7 @@ public:
       for (std::ptrdiff_t idownup = 0; idownup < 2; ++idownup) {
         const double dir = idownup == 0 ? -1. : 1.;
         delta_qop(idownup) = recoQopUnc * dir;
-        jacobian(idownup) = recoKUncDerivative * dir;
+        jacobian(idownup) = hasResponse ? recoKUncDerivative * dir : 0.;
       }
 
       const out_tensor_chip_t alt_weights =
@@ -1528,6 +1537,10 @@ public:
       const double qopgen = genCharge * 1. / (genPt * std::cosh(genEta));
 
       const double &dweightdqop = response_weights[i].first;
+      // muons without a response weight (not matched to a generated muon or
+      // outside the range of the response model) keep the weight 1
+      const bool hasResponse =
+          response_weights[i].first != 0. || response_weights[i].second != 0.;
 
       out_tensor_t delta_qop;
       out_tensor_t jacobian;
@@ -1562,7 +1575,7 @@ public:
       for (std::ptrdiff_t idownup = 0; idownup < 2; ++idownup) {
         const double dir = idownup == 0 ? -1. : 1.;
         delta_qop(idownup) = recoQopUnc * dir;
-        jacobian(idownup) = recoKUncDerivative * dir;
+        jacobian(idownup) = hasResponse ? recoKUncDerivative * dir : 0.;
       }
 
       const out_tensor_t alt_weights = dweightdqop * delta_qop + 1. - jacobian;
@@ -1615,6 +1628,10 @@ public:
       const double qopgen = genCharge * 1. / (genPt * std::cosh(genEta));
 
       const double &dweightdqop = response_weights[i].first;
+      // muons without a response weight (not matched to a generated muon or
+      // outside the range of the response model) keep the weight 1
+      const bool hasResponse =
+          response_weights[i].first != 0. || response_weights[i].second != 0.;
 
       out_tensor_chip_t delta_qop;
       out_tensor_chip_t jacobian;
@@ -1634,7 +1651,7 @@ public:
         const double dir = idownup == 0 ? -1. : 1.;
         delta_qop(idownup) = recoQopUnc * dir;
         // d(recoKUnc)/d(recoK) inside the pT bin, see calculateQopUncDerivative
-        jacobian(idownup) = (nonClosure - 1) * dir;
+        jacobian(idownup) = hasResponse ? (nonClosure - 1) * dir : 0.;
       }
 
       const out_tensor_chip_t alt_weights =
@@ -1928,7 +1945,9 @@ public:
 
       // first-order weight of qop -> (1 + scalerel) qop including the
       // Jacobian term, see calculateQopUncDerivative
-      const double dweight = dweightdmu * dmu - scalerel_;
+      const bool hasResponse =
+          weights[i].first != 0. || weights[i].second != 0.;
+      const double dweight = dweightdmu * dmu - (hasResponse ? scalerel_ : 0.);
       const double iweight = std::clamp(1. + dweight, -10., 10.);
       res *= iweight;
     }
