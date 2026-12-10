@@ -68,8 +68,19 @@ def load_hists(filename, histnames, procs):
     datagroups = Datagroups(filename, splitGroups=True)
     if datagroups.mode != "z_dilepton":
         raise ValueError("Expected input is the output from the dilepton histmaker")
+    # Dilepton category outputs name the first and second legs explicitly; older
+    # files use the triggering and non-triggering slots for the same two legs.
+    category_names = {
+        "hNValidPixelHitsTrig": "nominal_hNValidPixelHitsFirst",
+        "hNValidPixelHitsNonTrig": "nominal_hNValidPixelHitsSecond",
+    }
+    output = datagroups.results[datagroups.groups[procs[0]].members[0].name]["output"]
     for histname in histnames:
-        datagroups.loadHistsForDatagroups(histname, syst="", procsToRead=procs)
+        category_name = category_names.get(histname)
+        source = category_name if category_name in output else histname
+        datagroups.loadHistsForDatagroups(
+            source, syst="", label=histname, procsToRead=procs, nominalIfMissing=False
+        )
     return {p: datagroups.groups[p].hists for p in procs}
 
 

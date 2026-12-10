@@ -492,6 +492,7 @@ def add_resolution_uncertainty(
     smearing_uncertainty_helper,
     reco_sel_GF,
     storage_type=hist.storage.Double(),
+    base_name="nominal",
 ):
 
     if smearing_uncertainty_helper is None:
@@ -533,7 +534,7 @@ def add_resolution_uncertainty(
     var_axes = smearing_uncertainty_helper.tensor_axes
 
     muonResolutionSyst_responseWeights = df.HistoBoost(
-        "nominal_muonResolutionSyst_responseWeights",
+        f"{base_name}_muonResolutionSyst_responseWeights",
         axes,
         [*nominal_cols, "muonResolutionSyst_weights"],
         tensor_axes=var_axes,
@@ -2346,14 +2347,16 @@ class PixelMultiplicityColumns:
         return self.response
 
 
-def define_matched_gen_muon_response_dimuon(df):
+def define_matched_gen_muon_response_dimuon(
+    df, trig="trigMuons", nontrig="nonTrigMuons"
+):
     """Generated pt and qopr = (q/p)_reco / (q/p)_gen of the non-triggering and the
     triggering muon of the Z histmakers against their matched generated muon
-    ({nonTrig,trig}Muons_{genPt,qopr}0; genPt -1 and qopr 1 without one), for the
+    (leg_{genPt,qopr}0; genPt -1 and qopr 1 without one), for the
     response-based pixel multiplicity weights and the histograms they are derived from.
     """
     df = define_cvh_gen_matching(df)
-    for name in ["nonTrigMuons", "trigMuons"]:
+    for name in (nontrig, trig):
         df = df.Define(f"{name}_genPartIdx0", f"{GEN_MATCH_IDX}[{name}][0]")
         df = df.Define(
             f"{name}_genPt0",
@@ -2367,12 +2370,13 @@ def define_matched_gen_muon_response_dimuon(df):
     return df
 
 
-def define_pixel_multiplicity_cols_dimuon(df, cvh_name="cvhideal", response=False):
+def define_pixel_multiplicity_cols_dimuon(
+    df, cvh_name="cvhideal", response=False, trig="trigMuons", nontrig="nonTrigMuons"
+):
     """Inputs of the pixel multiplicity helpers (PixelMultiplicityColumns) for the
     non-triggering and the triggering muon of the Z histmakers, from
-    {nonTrig,trig}Muons_{eta,pt,charge}0 and {nonTrig,trig}Muons_<cvh_name>NValidPixelHits0
-    and, for the response-based helpers (`response` of the helpers),
-    {nonTrig,trig}Muons_{genPt,qopr}0 of define_matched_gen_muon_response_dimuon."""
+    their eta, pt, charge and pixel-hit columns and, for response-based helpers,
+    the genPt and qopr columns of define_matched_gen_muon_response_dimuon."""
     df = df.DefinePerSample(
         "MuonNonTrigTrig_triggerCat",
         "ROOT::VecOps::RVec<wrem::TriggerCat>{wrem::TriggerCat::nonTriggering, wrem::TriggerCat::triggering}",
@@ -2388,7 +2392,7 @@ def define_pixel_multiplicity_cols_dimuon(df, cvh_name="cvhideal", response=Fals
     for var, cpp_type in variables:
         df = df.Define(
             f"MuonNonTrigTrig_{var}",
-            f"ROOT::VecOps::RVec<{cpp_type}>{{nonTrigMuons_{var}0, trigMuons_{var}0}}",
+            f"ROOT::VecOps::RVec<{cpp_type}>{{{nontrig}_{var}0, {trig}_{var}0}}",
         )
 
     def columns(*names):
@@ -2455,6 +2459,7 @@ def add_pixel_multiplicity_uncertainty(
     helper_syst,
     helper_stat=None,
     storage_type=hist.storage.Double(),
+    base_name="nominal",
 ):
     """Variations of the pixel multiplicity correction, with the helpers of
     make_pixel_multiplicity_helpers and the columns (PixelMultiplicityColumns) of
@@ -2469,15 +2474,15 @@ def add_pixel_multiplicity_uncertainty(
             if h is None:
                 continue
             df = df.Define(
-                f"nominal_pixelMultiplicity{name}{suffix}_tensor",
+                f"{base_name}_pixelMultiplicity{name}{suffix}_tensor",
                 h,
                 [*pixel_multiplicity_cols.of(h), "nominal_weight"],
             )
             results.append(
                 df.HistoBoost(
-                    f"nominal_pixelMultiplicity{name}{suffix}",
+                    f"{base_name}_pixelMultiplicity{name}{suffix}",
                     axes,
-                    [*nominal_cols, f"nominal_pixelMultiplicity{name}{suffix}_tensor"],
+                    [*nominal_cols, f"{base_name}_pixelMultiplicity{name}{suffix}_tensor"],
                     tensor_axes=h.tensor_axes,
                     storage=storage_type,
                 )
