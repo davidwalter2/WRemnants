@@ -1042,8 +1042,8 @@ def add_muon_efficiency_unc_hists(
     **kwargs,
 ):
     # Each helper carries its exact per-leg operator() inputs as .muon_vars,
-    # attached at construction in muon_efficiencies_smooth (encodes the helper
-    # family, the per-step 2D/3D dispatch, and the analysis-type flags), so the
+    # attached by the binned and smoothed factories (records the helper family,
+    # the per-step 2D/3D dispatch and the analysis-type flags), so the
     # input columns are assembled generically here. ``muonCollections`` names
     # the two legs for the two-lepton analyses (e.g. ("firstMuons",
     # "secondMuons") in the dilepton histmaker).
@@ -1055,8 +1055,7 @@ def add_muon_efficiency_unc_hists(
     def eff_columns(helper):
         if not hasattr(helper, "muon_vars"):
             raise AttributeError(
-                "Efficiency helper without per-leg input metadata (muon_vars); "
-                "it must be built by muon_efficiencies_smooth.make_muon_efficiency_helpers_smooth"
+                "Efficiency helper is missing its per-leg input metadata (muon_vars)"
             )
         return [f"{c}_{v}" for c in collections for v in helper.muon_vars]
 

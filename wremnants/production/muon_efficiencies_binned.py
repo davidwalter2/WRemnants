@@ -159,7 +159,7 @@ def make_muon_efficiency_helpers_binned(
     )
 
     helper = ROOT.wrem.muon_efficiency_binned_helper[
-        str(is_w_like).lower(),
+        is_w_like,
         type(sf_other_pyroot),
         type(sf_tracking_pyroot),
         type(sf_reco_pyroot),
@@ -169,11 +169,18 @@ def make_muon_efficiency_helpers_binned(
         ROOT.std.move(sf_reco_pyroot),
     )
     helper_syst = ROOT.wrem.muon_efficiency_binned_helper_syst[
-        str(is_w_like).lower(),
+        is_w_like,
         type(sf_other_pyroot),
         type(sf_tracking_pyroot),
         type(sf_reco_pyroot),
     ](helper)
+    # The two-leg binned helper assumes both muons are isolated.
+    muon_vars = ["tnpPt0", "tnpEta0", "SApt0", "SAeta0", "tnpCharge0"]
+    if not is_w_like:
+        muon_vars.append("passIso0")
+    helper.muon_vars = muon_vars
+    helper_syst.muon_vars = muon_vars
+
     # define axis for syst variations with all steps
     axis_all = hist.axis.Integer(
         0, 5, underflow=False, overflow=False, name="reco-tracking-idip-trigger-iso"
@@ -303,7 +310,7 @@ def make_muon_efficiency_helpers_binned(
         # originalTnpPtBins = [24., 26., 28., 30., 32., 34., 36., 38., 40., 42., 44., 47., 50., 55.0, 60., 65.]
         # this works because we are using the histogram after smoothing but with the original TnP pt binning
         nptbins = (
-            np.count_nonzero(axis_pt_eff.edges < max_pt)
+            int(np.count_nonzero(axis_pt_eff.edges < max_pt))
             if "tracking" not in effStatKey
             else axis_pt_eff.size
         )
@@ -315,7 +322,7 @@ def make_muon_efficiency_helpers_binned(
         )
         if "sf_iso" in effStatKey:
             helper_stat = ROOT.wrem.muon_efficiency_binned_helper_stat_iso[
-                str(is_w_like).lower(),
+                is_w_like,
                 netabins,
                 nptbins,
                 ncharges,
@@ -323,7 +330,7 @@ def make_muon_efficiency_helpers_binned(
             ](ROOT.std.move(sf_stat_pyroot))
         else:
             helper_stat = ROOT.wrem.muon_efficiency_binned_helper_stat[
-                str(is_w_like).lower(),
+                is_w_like,
                 netabins,
                 nptbins,
                 ncharges,
@@ -371,6 +378,9 @@ def make_muon_efficiency_helpers_binned(
             axis_pt_eff_tensor,
             axis_charge_def,
         ]
+        helper_stat.muon_vars = ["tnpPt0", "tnpEta0", "tnpCharge0"]
+        if "sf_iso" in effStatKey and not is_w_like:
+            helper_stat.muon_vars.append("passIso0")
         effStat_manager[effStatKey]["helper"] = helper_stat
 
     fin.Close()
