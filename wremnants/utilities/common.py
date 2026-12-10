@@ -25,6 +25,10 @@ xsec_DYJetsToLLMass10to50 = 6997.0
 # 2 < m < 10 GeV, Born pT(ll) > 10 GeV: largeptscales 1 (nominal) and the default scales
 xsec_DYJetsToMuMuMass2to10BornPt10 = 8514.1
 xsec_DYJetsToMuMuMass2to10BornPt10DefaultScales = 8107.0
+# 2 m_mu < m < 2 GeV, Born pT(ll) > 10 GeV, largeptscales 1: gridpack 38.90 nb x LHE
+# pre-selection (13.28%) x GEN filter (9.14%, muon pT > 20 GeV, |eta| < 2.5), from the event
+# counts (weight signs) of 48434 production jobs
+xsec_DYJetsToMuMuMass0p2to2BornPt10MuFilterPt20 = 472.13
 xsec_DYJetsToTauTauMass10to50 = 7017.0  # before the tau decays
 # private UL16 Pythia8 onia -> mu mu productions (2026-11, WMassNanoProduction#45) with a filter
 # >= 1 muon pT > 20 GeV |eta| < 2.5: sigma x B(mumu) after the filter, as generated (no correction
