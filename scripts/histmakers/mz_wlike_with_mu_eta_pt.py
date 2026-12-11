@@ -460,9 +460,9 @@ bias_helper = (
     pixel_multiplicity_uncertainty_helper,
     pixel_multiplicity_uncertainty_helper_stat,
 ) = muon_calibration.make_pixel_multiplicity_helpers(
-    filename=args.pixelMultiplicityFile,
     reverse_variations=args.reweightPixelMultiplicity,
     weights=args.pixelMultiplicityWeights,
+    require_pixel_hits=args.requirePixelHits,
 )
 
 theory_corrs = [*args.theoryCorr, *args.ewTheoryCorr]
@@ -967,11 +967,12 @@ def build_graph(df, dataset):
             f"Muon_{cvhName}NValidPixelHits[nonTrigMuons][0]",
         )
 
-        if pixel_multiplicity_helper.response:
-            df = muon_calibration.define_matched_gen_muon_response_dimuon(df)
         df, pixel_multiplicity_cols = (
             muon_calibration.define_pixel_multiplicity_cols_dimuon(
-                df, cvhName, response=pixel_multiplicity_helper.response
+                df,
+                cvhName,
+                prob_helper=pixel_multiplicity_helper.prob_helper,
+                require_prompt="tau" not in dataset.name,
             )
         )
 

@@ -598,23 +598,18 @@ def common_parser(analysis_label=""):
         parser.add_argument(
             "--pixelMultiplicityWeights",
             type=str,
-            default="auto",
-            choices=["auto", "response", "flag", "both"],
+            default="response",
+            choices=["response", "flag", "both"],
             help="""Per-muon weights of the pixel multiplicity correction and its variations.
-            'flag': by the pixel-hit flag of the muon (two values, statistically noisy
-            variations). 'response': the expectation of that weight for the generated pt
-            and the reco/gen curvature ratio of the muon, from the probability map of the
-            correction file. 'auto': 'response' if the correction file has the map, else 'flag'.
-            'both': 'response', and the variations with the 'flag' weights are booked in
-            addition as nominal_pixelMultiplicity{Syst,Stat}Flag (setupRabbit:
-            '--pixelMultiplicityWeights flag')""",
-        )
-        parser.add_argument(
-            "--pixelMultiplicityFile",
-            type=str,
-            default=None,
-            help="""Pixel multiplicity correction file from scripts/corrections/make_pixel_corrections.py
-            (default: calibration/pixelcorr.pkl.lz4 in wremnants-data)""",
+            'flag': by the pixel-hit flag of the muon (two values; the variation templates
+            are dominated by the binomial noise of the few muons without a valid pixel hit).
+            'response': the expectation of that weight given the generated kinematics and
+            the reco/gen curvature ratio of the muon, from the probability of no valid pixel
+            hit of the quantile-spline response model; muons without a generated match,
+            with a charge flip or outside the model keep their flag weight.
+            'both': 'response', and the variations with the 'flag' weights in addition, as
+            nominal_pixelMultiplicity{Syst,Stat}Flag (setupRabbit: '--pixelMultiplicityWeights
+            flag'). With --requirePixelHits the flag weights are used.""",
         )
         parser.add_argument(
             "--cvhBadModules",

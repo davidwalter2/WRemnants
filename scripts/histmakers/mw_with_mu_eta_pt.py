@@ -844,9 +844,9 @@ folded_response_helpers = (
     pixel_multiplicity_uncertainty_helper,
     pixel_multiplicity_uncertainty_helper_stat,
 ) = muon_calibration.make_pixel_multiplicity_helpers(
-    filename=args.pixelMultiplicityFile,
     reverse_variations=args.reweightPixelMultiplicity,
     weights=args.pixelMultiplicityWeights,
+    require_pixel_hits=args.requirePixelHits,
 )
 
 
@@ -1846,7 +1846,11 @@ def build_graph(df, dataset):
         df = df.Define("goodMuons_pt", "Muon_correctedPt[goodMuons]")
         df = df.Define("goodMuons_charge", "Muon_correctedCharge[goodMuons]")
         df, pixel_multiplicity_cols = muon_calibration.define_pixel_multiplicity_cols(
-            df, "goodMuons", cvhName, response=pixel_multiplicity_helper.response
+            df,
+            "goodMuons",
+            cvhName,
+            prob_helper=pixel_multiplicity_helper.prob_helper,
+            require_prompt=require_prompt,
         )
 
         if args.reweightPixelMultiplicity:

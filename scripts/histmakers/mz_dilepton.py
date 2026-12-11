@@ -853,9 +853,9 @@ bias_helper = muon_calibration.make_muon_bias_helpers(args)
     pixel_multiplicity_uncertainty_helper,
     pixel_multiplicity_uncertainty_helper_stat,
 ) = muon_calibration.make_pixel_multiplicity_helpers(
-    filename=args.pixelMultiplicityFile,
     reverse_variations=args.reweightPixelMultiplicity,
     weights=args.pixelMultiplicityWeights,
+    require_pixel_hits=args.requirePixelHits,
 )
 
 if args.nToysMC > 0:
@@ -1281,13 +1281,6 @@ def build_graph(df, dataset):
         f"secondMuons_{cvhName}NValidPixelHits0",
         f"Muon_{cvhName}NValidPixelHits[secondMuons][0]",
     )
-    if not dataset.is_data:
-        # generated pt and reco/gen curvature ratio of the two muons, for the
-        # response-based pixel multiplicity weights and their input histograms
-        df = muon_calibration.define_matched_gen_muon_response_dimuon(
-            df, trig="firstMuons", nontrig="secondMuons"
-        )
-
     logger.debug(f"Define weights and store nominal histograms")
 
     if insituMode:
@@ -1396,7 +1389,8 @@ def build_graph(df, dataset):
             muon_calibration.define_pixel_multiplicity_cols_dimuon(
                 df,
                 cvhName,
-                response=pixel_multiplicity_helper.response,
+                prob_helper=pixel_multiplicity_helper.prob_helper,
+                require_prompt="tau" not in dataset.name,
                 trig="firstMuons",
                 nontrig="secondMuons",
             )
@@ -2190,41 +2184,6 @@ def build_graph(df, dataset):
             ],
         )
         results.append(hNValidPixelHitsSecond)
-
-        if channel == "nominal" and not dataset.is_data:
-            # response of the two muons, qopr = (q/p)_reco / (q/p)_gen against the generated
-            # pt, with and without a valid pixel hit: muons without one differ from the
-            # others by their resolution only, which gives the probability of no valid pixel
-            # hit for any muon (scripts/corrections/make_pixel_corrections.py). Muons without
-            # a matched generated muon are in the underflow of the generated pt.
-            axis_genPt_response = hist.axis.Variable(
-                [20, 26, 30, 34, 38, 42, 46, 50, 55, 62, 75, 100], name="genPt"
-            )
-            axis_qopr = hist.axis.Regular(400, 0.5, 1.5, name="qopr")
-            axis_haspixel = hist.axis.Variable(
-                [0, 1, 100], name="nvalidpixel", underflow=False, overflow=False
-            )
-            for muon, name in [("firstMuons", "Trig"), ("secondMuons", "NonTrig")]:
-                results.append(
-                    df.HistoBoost(
-                        f"hPixelResponse{name}",
-                        [
-                            axis_eta,
-                            axis_genPt_response,
-                            axis_charge,
-                            axis_qopr,
-                            axis_haspixel,
-                        ],
-                        [
-                            f"{muon}_eta0",
-                            f"{muon}_genPt0",
-                            f"{muon}_charge0",
-                            f"{muon}_qopr0",
-                            f"{muon}_{cvhName}NValidPixelHits0",
-                            "nominal_weight",
-                        ],
-                    )
-                )
 
         if args.makeCSQuantileHists:
             results.append(

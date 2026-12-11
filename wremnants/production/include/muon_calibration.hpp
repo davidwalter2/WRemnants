@@ -496,6 +496,57 @@ RVec<int> genPartFlavFromIdx(const RVec<int> &idx,
   return res;
 }
 
+// Index of the generator muon matched to each selected reco muon, under the
+// conditions of filterRecoMuonsByGenTruth (the generator match Muon_genPartIdx
+// given, e.g. that of the CVH track, stable muon, prompt if requirePrompt), -1
+// where there is none; one entry per selected muon.
+template <typename TPdgId, typename TFlags, typename TStatus>
+RVec<int> genTruthMuonIdx(const RVec<bool> &muonSelection,
+                          const RVec<int> &Muon_genPartIdx,
+                          const RVec<TPdgId> &GenPart_pdgId,
+                          const RVec<TFlags> &GenPart_statusFlags,
+                          const RVec<TStatus> &GenPart_status,
+                          const bool requirePrompt = true) {
+  RVec<int> res;
+  for (std::size_t i = 0; i < muonSelection.size(); ++i) {
+    if (!muonSelection[i])
+      continue;
+    const int idx = Muon_genPartIdx[i];
+    const bool ok =
+        idx >= 0 && idx < static_cast<int>(GenPart_pdgId.size()) &&
+        (!requirePrompt || (GenPart_statusFlags[idx] & 0x01)) &&
+        std::abs(GenPart_pdgId[idx]) == static_cast<int>(MUON_PDGID) &&
+        GenPart_status[idx] == 1;
+    res.push_back(ok ? idx : -1);
+  }
+  return res;
+}
+
+// GenPart_<var> of the matched generator muons (genTruthMuonIdx), 0 where
+// there is none
+template <typename T>
+RVec<float> matchedGenMuonVar(const RVec<int> &genIdx, const RVec<T> &vals) {
+  RVec<float> res(genIdx.size(), 0.f);
+  for (std::size_t i = 0; i < genIdx.size(); ++i) {
+    if (genIdx[i] >= 0)
+      res[i] = vals[genIdx[i]];
+  }
+  return res;
+}
+
+// charge of the matched generator muons (genTruthMuonIdx), 0 where there is
+// none
+template <typename TPdgId>
+RVec<int> matchedGenMuonCharge(const RVec<int> &genIdx,
+                               const RVec<TPdgId> &GenPart_pdgId) {
+  RVec<int> res(genIdx.size(), 0);
+  for (std::size_t i = 0; i < genIdx.size(); ++i) {
+    if (genIdx[i] >= 0)
+      res[i] = GenPart_pdgId[genIdx[i]] > 0 ? -1 : 1;
+  }
+  return res;
+}
+
 RVec<bool> filterRecoMuonsByCovMat(RVec<bool> muonSelection, RVec<float> covMat,
                                    RVec<int> covMatCounts) {
   ROOT::VecOps::RVec<bool> res(muonSelection.size());
@@ -2097,131 +2148,45 @@ private:
   std::shared_ptr<const HIST> hist_;
 };
 
-// Generated muon matched to a reconstructed muon, for the response-based pixel
-// multiplicity weights: its pt, or -1 if the reconstructed muon has no matched
-// generated muon.
-template <typename PT, typename PDG>
-float matchedGenMuonPt(const int genPartIdx, const RVec<PT> &genPts,
-                       const RVec<PDG> &genPdgIds) {
-  if (genPartIdx < 0 || genPartIdx >= static_cast<int>(genPts.size()) ||
-      std::abs(genPdgIds[genPartIdx]) != 13) {
-    return -1.f;
-  }
-  return genPts[genPartIdx];
-}
-
-template <typename IDX, typename PT, typename PDG>
-RVec<float> matchedGenMuonPt(const RVec<IDX> &genPartIdxs,
-                             const RVec<PT> &genPts,
-                             const RVec<PDG> &genPdgIds) {
-  RVec<float> res(genPartIdxs.size());
-  for (std::size_t i = 0; i < res.size(); ++i) {
-    res[i] =
-        matchedGenMuonPt(static_cast<int>(genPartIdxs[i]), genPts, genPdgIds);
-  }
-  return res;
-}
-
-// (q/p)_reco / (q/p)_gen of a reconstructed muon and its matched generated
-// muon, 1 without one. Negative for a charge mismatch.
-template <typename PT, typename ETA, typename PDG>
-float qopRatioRecoGen(const double recoPt, const double recoEta,
-                      const int recoCharge, const int genPartIdx,
-                      const RVec<PT> &genPts, const RVec<ETA> &genEtas,
-                      const RVec<PDG> &genPdgIds) {
-  if (matchedGenMuonPt(genPartIdx, genPts, genPdgIds) <= 0.f) {
-    return 1.f;
-  }
-  const double genCharge = genPdgIds[genPartIdx] > 0 ? -1. : 1.;
-  const double qopReco = recoCharge / (recoPt * std::cosh(recoEta));
-  const double qopGen =
-      genCharge / (genPts[genPartIdx] * std::cosh(genEtas[genPartIdx]));
-  return qopReco / qopGen;
-}
-
-template <typename RPT, typename RETA, typename RQ, typename IDX, typename PT,
-          typename ETA, typename PDG>
-RVec<float>
-qopRatioRecoGen(const RVec<RPT> &recoPts, const RVec<RETA> &recoEtas,
-                const RVec<RQ> &recoCharges, const RVec<IDX> &genPartIdxs,
-                const RVec<PT> &genPts, const RVec<ETA> &genEtas,
-                const RVec<PDG> &genPdgIds) {
-  RVec<float> res(recoPts.size());
-  for (std::size_t i = 0; i < res.size(); ++i) {
-    res[i] = qopRatioRecoGen(
-        recoPts[i], recoEtas[i], static_cast<int>(recoCharges[i]),
-        static_cast<int>(genPartIdxs[i]), genPts, genEtas, genPdgIds);
-  }
-  return res;
-}
-
-// Probability that the track of a muon has no valid pixel hit, given its
-// trigger category, eta, charge, generated pt and qopr = (q/p)_reco /
-// (q/p)_gen (HPROB, looked up with generated pt and qopr clamped to its
-// range). A muon without a matched generated muon (genPt <= 0) gets the
-// probability integrated over pt and qopr (HPROB0).
-template <typename HPROB, typename HPROB0> class PixelMultiplicityProbability {
+// Response-based pixel multiplicity weights. The flag-based helpers above
+// weight a muon by its own pixel-hit flag, w0 without a valid pixel hit and w1
+// with one, so that the few percent of muons without one carry a weight far
+// from one and the variation templates are dominated by their binomial
+// fluctuation. Here a muon with a probability f0 >= 0 of having no valid pixel
+// hit given its generated kinematics and response
+// (QuantileSplineNoPixelProbabilityHelper) gets the expectation of that weight,
+//   w = (1 - f0) w1 + f0 w0,
+// with w0, w1 the entries of the same histogram for its trigger category, eta
+// and charge; muons with f0 < 0 (no generated match, charge flip, no
+// probability) keep their flag weight.
+template <typename HIST> class PixelMultiplicityResponseHelper {
 public:
-  PixelMultiplicityProbability(HPROB &&hprob, HPROB0 &&hprob0)
-      : hprob_(std::make_shared<const HPROB>(std::move(hprob))),
-        hprob0_(std::make_shared<const HPROB0>(std::move(hprob0))) {}
-
-  double operator()(const int trigcat, const double eta, const int charge,
-                    const double genPt, const double qopr) const {
-    if (genPt <= 0.) {
-      return narf::get_value(*hprob0_, trigcat, eta, charge);
-    }
-    const auto &h = *hprob_;
-    const int itrig = clampedIndex(h.template axis<0>(), trigcat);
-    const int ieta = clampedIndex(h.template axis<1>(), eta);
-    const int icharge = clampedIndex(h.template axis<2>(), charge);
-    const int ipt = clampedIndex(h.template axis<3>(), genPt);
-    const int iqopr = clampedIndex(h.template axis<4>(), qopr);
-    return h.at(itrig, ieta, icharge, ipt, iqopr);
-  }
-
-private:
-  template <typename AXIS, typename T>
-  static int clampedIndex(const AXIS &axis, const T &x) {
-    return std::clamp(static_cast<int>(axis.index(x)), 0,
-                      static_cast<int>(axis.size()) - 1);
-  }
-
-  std::shared_ptr<const HPROB> hprob_;
-  std::shared_ptr<const HPROB0> hprob0_;
-};
-
-// Pixel multiplicity weights from the muon response. PixelMultiplicityHelper
-// gives a muon one of two weights by its own pixel-hit flag, so that the few
-// percent of muons without a valid pixel hit carry a weight far from one and
-// the variation templates are dominated by their binomial fluctuation. Here a
-// muon gets the expectation of that weight for its generated pt and reco/gen
-// curvature ratio,
-//   w = (1 - f0) w(valid pixel hits) + f0 w(no valid pixel hit),
-// with f0 from PixelMultiplicityProbability: the same weight on average for
-// any process and selection, since the pixel-less muons differ from the others
-// by their resolution only.
-template <typename HIST, typename PROB> class PixelMultiplicityResponseHelper {
-public:
-  PixelMultiplicityResponseHelper(HIST &&hist, const PROB &prob)
-      : hist_(std::make_shared<const HIST>(std::move(hist))), prob_(prob) {}
+  PixelMultiplicityResponseHelper(HIST &&hist)
+      : hist_(std::make_shared<const HIST>(std::move(hist))) {}
 
   double operator()(const ROOT::VecOps::RVec<TriggerCat> &trigcats,
                     const ROOT::VecOps::RVec<float> &etas,
+                    const ROOT::VecOps::RVec<float> &pts,
                     const ROOT::VecOps::RVec<int> &charges,
-                    const ROOT::VecOps::RVec<float> &genPts,
-                    const ROOT::VecOps::RVec<float> &qoprs) const {
+                    const ROOT::VecOps::RVec<int> &nvalidpixels,
+                    const ROOT::VecOps::RVec<double> &probs) const {
     double w = 1.;
 
     using enum_t = std::underlying_type_t<TriggerCat>;
 
     for (unsigned int i = 0; i < trigcats.size(); ++i) {
       const auto trigcat = static_cast<enum_t>(trigcats[i]);
-      const double f0 =
-          prob_(trigcat, etas[i], charges[i], genPts[i], qoprs[i]);
-      w *=
-          (1. - f0) * narf::get_value(*hist_, trigcat, etas[i], charges[i], 1) +
-          f0 * narf::get_value(*hist_, trigcat, etas[i], charges[i], 0);
+      const double f0 = probs[i];
+      if (f0 < 0.) {
+        w *= narf::get_value(*hist_, trigcat, etas[i], charges[i],
+                             nvalidpixels[i]);
+        continue;
+      }
+      const double w0 =
+          narf::get_value(*hist_, trigcat, etas[i], charges[i], 0);
+      const double w1 =
+          narf::get_value(*hist_, trigcat, etas[i], charges[i], 1);
+      w *= (1. - f0) * w1 + f0 * w0;
     }
 
     return w;
@@ -2229,22 +2194,39 @@ public:
 
 private:
   std::shared_ptr<const HIST> hist_;
-  PROB prob_;
 };
 
-template <std::size_t N, typename HIST, typename PROB>
+// Variations of the response-based weights. HIST_FLAG is the histogram of the
+// flag-based helper (PixelMultiplicityUncertaintyHelper), for the muons
+// without probability. For the others the variation is computed from the
+// histogram of the varied weights HIST_VAR, w = (1 - f0) w1 + f0 w0, divided
+// by the response-based nominal weight from HIST_NOM if relative (the
+// statistical variations, relative to the nominal weight as the flag-based
+// ones), and inverted if reverse (the variations that undo the nominal weight
+// when that is applied: the inverse of the mixture, not the mixture of the
+// inverse weights).
+template <std::size_t N, typename HIST_FLAG, typename HIST_VAR,
+          typename HIST_NOM>
 class PixelMultiplicityResponseUncertaintyHelper {
 public:
   using tensor_t = Eigen::TensorFixedSize<double, Eigen::Sizes<N>>;
 
-  PixelMultiplicityResponseUncertaintyHelper(HIST &&hist, const PROB &prob)
-      : hist_(std::make_shared<const HIST>(std::move(hist))), prob_(prob) {}
+  PixelMultiplicityResponseUncertaintyHelper(HIST_FLAG &&hist_flag,
+                                             HIST_VAR &&hist_var,
+                                             HIST_NOM &&hist_nom,
+                                             const bool relative,
+                                             const bool reverse)
+      : hist_flag_(std::make_shared<const HIST_FLAG>(std::move(hist_flag))),
+        hist_var_(std::make_shared<const HIST_VAR>(std::move(hist_var))),
+        hist_nom_(std::make_shared<const HIST_NOM>(std::move(hist_nom))),
+        relative_(relative), reverse_(reverse) {}
 
   tensor_t operator()(const ROOT::VecOps::RVec<TriggerCat> &trigcats,
                       const ROOT::VecOps::RVec<float> &etas,
+                      const ROOT::VecOps::RVec<float> &pts,
                       const ROOT::VecOps::RVec<int> &charges,
-                      const ROOT::VecOps::RVec<float> &genPts,
-                      const ROOT::VecOps::RVec<float> &qoprs,
+                      const ROOT::VecOps::RVec<int> &nvalidpixels,
+                      const ROOT::VecOps::RVec<double> &probs,
                       const double nominal_weight = 1.) const {
     tensor_t res;
     res.setConstant(nominal_weight);
@@ -2253,21 +2235,40 @@ public:
 
     for (unsigned int i = 0; i < trigcats.size(); ++i) {
       const auto trigcat = static_cast<enum_t>(trigcats[i]);
-      const double f0 =
-          prob_(trigcat, etas[i], charges[i], genPts[i], qoprs[i]);
-      const tensor_t w =
-          (1. - f0) *
-              narf::get_value(*hist_, trigcat, etas[i], charges[i], 1).data() +
-          f0 * narf::get_value(*hist_, trigcat, etas[i], charges[i], 0).data();
-      res *= w;
+      const double f0 = probs[i];
+      if (f0 < 0.) {
+        res *= narf::get_value(*hist_flag_, trigcat, etas[i], charges[i],
+                               nvalidpixels[i])
+                   .data();
+        continue;
+      }
+      const tensor_t v0 =
+          narf::get_value(*hist_var_, trigcat, etas[i], charges[i], 0).data();
+      const tensor_t v1 =
+          narf::get_value(*hist_var_, trigcat, etas[i], charges[i], 1).data();
+      double den = 1.;
+      if (relative_) {
+        const double w0 =
+            narf::get_value(*hist_nom_, trigcat, etas[i], charges[i], 0);
+        const double w1 =
+            narf::get_value(*hist_nom_, trigcat, etas[i], charges[i], 1);
+        den = (1. - f0) * w1 + f0 * w0;
+      }
+      for (std::size_t k = 0; k < N; ++k) {
+        const double w = ((1. - f0) * v1(k) + f0 * v0(k)) / den;
+        res(k) *= reverse_ ? 1. / w : w;
+      }
     }
 
     return res;
   }
 
 private:
-  std::shared_ptr<const HIST> hist_;
-  PROB prob_;
+  std::shared_ptr<const HIST_FLAG> hist_flag_;
+  std::shared_ptr<const HIST_VAR> hist_var_;
+  std::shared_ptr<const HIST_NOM> hist_nom_;
+  bool relative_;
+  bool reverse_;
 };
 
 Eigen::Matrix<double, 1, 6>
