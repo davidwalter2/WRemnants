@@ -331,6 +331,7 @@ groups = Datagroups(
     args.infile,
     filterGroups=args.procFilters,
     excludeGroups=args.excludeProcs,
+    splitGroups=args.fineGroups,
 )
 
 if not args.fineGroups:

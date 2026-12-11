@@ -196,6 +196,9 @@ sample_corr_labels = {
     "Ztautau": "Ztautau",
     "Wplustaunu": "Wtaunu",
     "Wminustaunu": "Wtaunu",
+    "Upsilon1SToMuMu": "Upsilon1S",
+    "Upsilon2SToMuMu": "Upsilon2S",
+    "Upsilon3SToMuMu": "Upsilon3S",
 }
 
 
@@ -532,7 +535,11 @@ def define_theory_weights_and_corrs(
         )
         df = df.Define("dy_vacuum_polarization_weight", vp.rdf_helper(), ["massVlhe"])
 
-    if "powheg" not in dataset_name:
+    if (
+        upsilon_id := generator_level_definitions.upsilon_pdgid(dataset_name)
+    ) is not None:
+        df = generator_level_definitions.define_upsilon_prefsr_vars(df, upsilon_id)
+    elif "powheg" not in dataset_name:
         # no preFSR particles in powheg samples
         df = generator_level_definitions.define_prefsr_vars(df)
         if not dataset_name.startswith(("WtoNMuMass", "WtoMuNuSMEFT")):
@@ -569,11 +576,17 @@ def define_theory_weights_and_corrs(
         df = define_central_pdf_weight(
             df, dataset_name, args.pdfs[0] if len(args.pdfs) >= 1 else None
         )
+    upsilon_corr = getattr(args, "upsilonCorr", None)
+    dataset_theory_corrs = (
+        [upsilon_corr]
+        if dataset_name in samples.upsilon_procs and upsilon_corr not in (None, "none")
+        else args.theoryCorr
+    )
     df = define_theory_corr(
         df,
         dataset_name,
         helpers,
-        generators=args.theoryCorr,
+        generators=dataset_theory_corrs,
         modify_central_weight=not args.theoryCorrAltOnly,
     )
     df = define_ew_theory_corr(
@@ -639,7 +652,10 @@ def build_weight_expr(df, exclude_weights=[]):
     ):
         found_weights.append("dy_vacuum_polarization_weight")
 
-    if "lepton_mass_threshold_weight" in valid_cols and "lepton_mass_threshold_weight" not in exclude_weights:
+    if (
+        "lepton_mass_threshold_weight" in valid_cols
+        and "lepton_mass_threshold_weight" not in exclude_weights
+    ):
         logger.info("Adding the lepton mass threshold weight")
         found_weights.append("lepton_mass_threshold_weight")
 

@@ -167,6 +167,33 @@ def select_good_muons(
     return df
 
 
+def apply_low_mass_dimuon_veto(df, invert=False, same_sign=False):
+    """Test the single selected analysis muon against all other standard KF muons."""
+    ss_flag = "true" if same_sign else "false"
+    df = df.Define(
+        "hasLowMassDimuon",
+        "wrem::hasLowMassDimuon(goodMuons_pt0, goodMuons_eta0, goodMuons_phi0, "
+        "goodMuons_charge0, ROOT::VecOps::ArgMax(goodMuons), Muon_pt, Muon_eta, "
+        f"Muon_phi, Muon_mass, Muon_charge, Muon_looseId, Muon_dz, {ss_flag})",
+    )
+    if invert:
+        df = df.Filter(
+            "hasLowMassDimuon",
+            "invertedLowMassDimuonVetoSS" if same_sign else "invertedLowMassDimuonVeto",
+        )
+        df = df.Define(
+            "lowMassDimuon_pair",
+            "wrem::lowMassDimuonPair(goodMuons_pt0, goodMuons_eta0, goodMuons_phi0, "
+            "goodMuons_charge0, ROOT::VecOps::ArgMax(goodMuons), Muon_pt, Muon_eta, "
+            f"Muon_phi, Muon_mass, Muon_charge, Muon_looseId, Muon_dz, {ss_flag})",
+        )
+        df = df.Define("lowMassDimuon_mll", "lowMassDimuon_pair.mll")
+        df = df.Define("lowMassDimuon_dR", "lowMassDimuon_pair.dR")
+        df = df.Define("lowMassDimuon_compPt", "lowMassDimuon_pair.compPt")
+        return df
+    return df.Filter("!hasLowMassDimuon", "lowMassDimuonVeto")
+
+
 def define_two_muons(
     df,
     name_first="firstMuons",
