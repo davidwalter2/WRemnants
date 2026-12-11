@@ -421,6 +421,13 @@ def make_muon_efficiency_helpers_smooth(
         helper_syst = ROOT.wrem.muon_efficiency_smooth3D_helper_syst[
             templateAnalysisArg, Nsyst, type(sf_syst_2D_pyroot), type(sf_syst_3D_pyroot)
         ](helper)
+        if what_analysis == ROOT.wrem.AnalysisType.Wmass:
+            helper.iso_only_helper = ROOT.wrem.muon_efficiency_smooth3D_helper_iso[
+                templateAnalysisArg,
+                Nsyst,
+                type(sf_syst_2D_pyroot),
+                type(sf_syst_3D_pyroot),
+            ](helper)
         # define axis for syst variations with all steps
         axis_all = hist.axis.Integer(
             0, 5, underflow=False, overflow=False, name="reco-tracking-idip-trigger-iso"
@@ -451,6 +458,10 @@ def make_muon_efficiency_helpers_smooth(
         helper_syst = helper_syst_class[
             templateAnalysisArg, Nsyst, type(sf_syst_2D_pyroot)
         ](helper)
+        if what_analysis == ROOT.wrem.AnalysisType.Wmass and not recotrack_only:
+            helper.iso_only_helper = ROOT.wrem.muon_efficiency_smooth_helper_iso[
+                templateAnalysisArg, Nsyst, type(sf_syst_2D_pyroot)
+            ](helper)
 
         eff_parts = baseEff_types[:]
         if len(trigEff_types):
