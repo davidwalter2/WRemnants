@@ -137,6 +137,30 @@ parser.add_argument(
     action="store_true",
     help="Select events which fail the veto, by enforcing at least two prompt postFSR muons in acceptance",
 )
+low_mass_dimuon = parser.add_mutually_exclusive_group()
+low_mass_dimuon.add_argument(
+    "--noLowMassDimuonVeto",
+    action="store_true",
+    help="Disable the default veto on low-mass opposite-sign dimuon pairs",
+)
+low_mass_dimuon.add_argument(
+    "--invertLowMassDimuonVeto",
+    action="store_true",
+    help="Select only events with a companion that satisfies the low mass dimuon veto",
+)
+parser.add_argument(
+    "--lowMassDimuonSameSign",
+    action="store_true",
+    help="With --invertLowMassDimuonVeto, require a same-sign companion instead of opposite-sign",
+)
+parser.add_argument(
+    "--lowMassDimuonMassWindow",
+    type=float,
+    nargs=2,
+    default=None,
+    metavar=("MLL_MIN", "MLL_MAX"),
+    help="With --invertLowMassDimuonVeto, restrict events to MLL_MIN <= lowMassDimuon_mll < MLL_MAX (GeV)",
+)
 parser.add_argument(
     "--upsilonIsoSF",
     type=str,
@@ -1377,6 +1401,19 @@ def build_graph(df, dataset):
     # the corrected RECO muon kinematics, which is intended to be used as the nominal
     df = muon_calibration.define_corrected_reco_muon_kinematics(df)
 
+    if not args.noLowMassDimuonVeto:
+        df = muon_selections.apply_low_mass_dimuon_veto(
+            df,
+            invert=args.invertLowMassDimuonVeto,
+            same_sign=args.lowMassDimuonSameSign,
+        )
+        if args.invertLowMassDimuonVeto and args.lowMassDimuonMassWindow is not None:
+            mll_lo, mll_hi = args.lowMassDimuonMassWindow
+            df = df.Filter(
+                f"lowMassDimuon_mll >= {mll_lo} && lowMassDimuon_mll < {mll_hi}",
+                "lowMassDimuonMassWindow",
+            )
+
     df = muon_selections.select_standalone_muons(
         df, dataset, args.trackerMuons, "goodMuons"
     )
@@ -1814,6 +1851,29 @@ def build_graph(df, dataset):
             args,
             helicity_smoothing_helpers=helicity_smoothing_helpers,
         )
+
+        if args.invertLowMassDimuonVeto:
+            if apply_upsilon_iso_sf:
+                df = df.Define(
+                    "nominal_weight_noIsoSF",
+                    "weight_upsilonIsoSF > 0. ? nominal_weight / weight_upsilonIsoSF : nominal_weight",
+                )
+            elif (
+                not isQCDMC
+                and not args.noScaleFactors
+                and hasattr(muon_efficiency_helper, "iso_only_helper")
+            ):
+                df = df.Define(
+                    "weight_isoSF",
+                    muon_efficiency_helper.iso_only_helper,
+                    columnsForSF,
+                )
+                df = df.Define(
+                    "nominal_weight_noIsoSF",
+                    "weight_isoSF > 0. ? nominal_weight / weight_isoSF : nominal_weight",
+                )
+            else:
+                df = df.Alias("nominal_weight_noIsoSF", "nominal_weight")
 
         if (
             isWmunu
@@ -2628,9 +2688,85 @@ def build_graph(df, dataset):
         )
         results.append(nominal_withUtAngleCosine)
 
+    if args.invertLowMassDimuonVeto:
+        axes_lowmass_mll = [
+            hist.axis.Regular(
+                240, 0.0, 12.0, name="mll", underflow=False, overflow=False
+            ),
+            *axes_abcd,
+        ]
+        cols_lowmass_mll = ["lowMassDimuon_mll", "transverseMass", "goodMuons_relIso0"]
+        axes_lowmass_iso = [
+            hist.axis.Regular(
+                80, 8.0, 12.0, name="mll", underflow=False, overflow=False
+            ),
+            hist.axis.Variable(
+                [-2.4, -2.1, -1.6, -1.2, -0.9, 0.0, 0.9, 1.2, 1.6, 2.1, 2.4],
+                name="eta",
+                underflow=False,
+                overflow=False,
+            ),
+            hist.axis.Variable(
+                [26.0, 29.0, 32.0, 36.0, 40.0, 46.0, 56.0],
+                name="pt",
+                underflow=False,
+                overflow=False,
+            ),
+            hist.axis.Variable(
+                [0.0, 0.25, 0.35, 0.40, 0.45, 0.55, 0.70, 1.00],
+                name="dR",
+                underflow=False,
+                overflow=False,
+            ),
+            *axes_abcd,
+        ]
+        cols_lowmass_iso = [
+            "lowMassDimuon_mll",
+            "goodMuons_eta0",
+            "goodMuons_pt0",
+            "lowMassDimuon_dR",
+            "transverseMass",
+            "goodMuons_relIso0",
+        ]
+        axes_lowmass_comp = [
+            hist.axis.Regular(
+                40, 8.0, 12.0, name="mll", underflow=False, overflow=False
+            ),
+            hist.axis.Variable(
+                [3.0, 5.0, 8.0, 12.0, 18.0, 26.0, 36.0, 56.0],
+                name="compPt",
+                underflow=False,
+                overflow=True,
+            ),
+            hist.axis.Variable(
+                [0.0, 0.25, 0.35, 0.40, 0.45, 0.55, 0.70, 1.00],
+                name="dR",
+                underflow=False,
+                overflow=False,
+            ),
+            *axes_abcd,
+        ]
+        cols_lowmass_comp = [
+            "lowMassDimuon_mll",
+            "lowMassDimuon_compPt",
+            "lowMassDimuon_dR",
+            "transverseMass",
+            "goodMuons_relIso0",
+        ]
+
     if dataset.is_data:
         nominal = df.HistoBoost("nominal", axes, cols)
         results.append(nominal)
+        if args.invertLowMassDimuonVeto:
+            results.append(
+                df.HistoBoost("lowMassDimuonMll", axes_lowmass_mll, cols_lowmass_mll)
+            )
+            results.append(
+                df.HistoBoost("lowMassDimuonIso", axes_lowmass_iso, cols_lowmass_iso)
+            )
+            results.append(
+                df.HistoBoost("lowMassDimuonComp", axes_lowmass_comp, cols_lowmass_comp)
+            )
     else:
         if args.mcStatFolds > 1:
             # the nominal and all its variations booked from axes and cols below
@@ -2639,6 +2775,70 @@ def build_graph(df, dataset):
             )
         nominal = df.HistoBoost("nominal", axes, [*cols, "nominal_weight"])
         results.append(nominal)
+        if args.invertLowMassDimuonVeto:
+            results.append(
+                df.HistoBoost(
+                    "lowMassDimuonMll",
+                    axes_lowmass_mll,
+                    [*cols_lowmass_mll, "nominal_weight"],
+                )
+            )
+            results.append(
+                df.HistoBoost(
+                    "lowMassDimuonMll_noIsoSF",
+                    axes_lowmass_mll,
+                    [*cols_lowmass_mll, "nominal_weight_noIsoSF"],
+                )
+            )
+            results.append(
+                df.HistoBoost(
+                    "lowMassDimuonIso",
+                    axes_lowmass_iso,
+                    [*cols_lowmass_iso, "nominal_weight"],
+                )
+            )
+            results.append(
+                df.HistoBoost(
+                    "lowMassDimuonIso_noIsoSF",
+                    axes_lowmass_iso,
+                    [*cols_lowmass_iso, "nominal_weight_noIsoSF"],
+                )
+            )
+            results.append(
+                df.HistoBoost(
+                    "lowMassDimuonComp",
+                    axes_lowmass_comp,
+                    [*cols_lowmass_comp, "nominal_weight"],
+                )
+            )
+            results.append(
+                df.HistoBoost(
+                    "lowMassDimuonComp_noIsoSF",
+                    axes_lowmass_comp,
+                    [*cols_lowmass_comp, "nominal_weight_noIsoSF"],
+                )
+            )
+            if apply_theory_corr:
+                results.append(
+                    df.HistoBoost(
+                        "lowMassDimuonMll_uncorr",
+                        axes_lowmass_mll,
+                        [*cols_lowmass_mll, "nominal_weight_uncorr"],
+                    )
+                )
+                if dataset.name in samples.upsilon_procs:
+                    gen = dataset_theory_corrs[0]
+                    results.append(
+                        df.HistoBoost(
+                            f"lowMassDimuonMll_{gen}_Corr",
+                            axes_lowmass_mll,
+                            [*cols_lowmass_mll, f"{gen}Weight_tensor"],
+                            tensor_axes=[
+                                corr_helpers[dataset.name][gen].tensor_axes[-1]
+                            ],
+                            storage=storage_type,
+                        )
+                    )
         results.append(
             df.HistoBoost(
                 "nominal_weight",

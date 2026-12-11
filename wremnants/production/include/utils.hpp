@@ -90,6 +90,80 @@ double deltaR2(float eta1, float phi1, float eta2, float phi2) {
   return deta * deta + dphi * dphi;
 }
 
+template <typename Charge, typename Id>
+bool hasLowMassDimuon(double tagPt, double tagEta, double tagPhi, int tagCharge,
+                      std::size_t tagIdx, const Vec_f &pt, const Vec_f &eta,
+                      const Vec_f &phi, const Vec_f &mass,
+                      const RVec<Charge> &charge, const RVec<Id> &looseId,
+                      const Vec_f &dz, bool sameSign = false) {
+  const ROOT::Math::PtEtaPhiMVector tag(tagPt, tagEta, tagPhi, muon_mass);
+  for (std::size_t i = 0; i < pt.size(); ++i) {
+    if (i == tagIdx || !looseId[i])
+      continue;
+    if (sameSign ? (charge[i] * tagCharge <= 0) : (charge[i] * tagCharge >= 0))
+      continue;
+    if (!(pt[i] > 3. && std::abs(eta[i]) < 2.4 &&
+          std::abs(double(dz[i]) - dz[tagIdx]) < 0.2 && std::isfinite(phi[i]) &&
+          std::isfinite(tagPhi) &&
+          deltaR2(tagEta, tagPhi, eta[i], phi[i]) < 1.))
+      continue;
+    const ROOT::Math::PtEtaPhiMVector companion(pt[i], eta[i], phi[i], mass[i]);
+    const double mll = (tag + companion).M();
+    if (mll >= 0. && mll < 12.)
+      return true;
+  }
+  return false;
+}
+
+struct LowMassDimuonPair {
+  double mll = -1.;
+  double dR = -1.;
+  double compPt = -1.;
+};
+
+template <typename Charge, typename Id>
+LowMassDimuonPair
+lowMassDimuonPair(double tagPt, double tagEta, double tagPhi, int tagCharge,
+                  std::size_t tagIdx, const Vec_f &pt, const Vec_f &eta,
+                  const Vec_f &phi, const Vec_f &mass,
+                  const RVec<Charge> &charge, const RVec<Id> &looseId,
+                  const Vec_f &dz, bool sameSign = false) {
+  const ROOT::Math::PtEtaPhiMVector tag(tagPt, tagEta, tagPhi, muon_mass);
+  LowMassDimuonPair best;
+  for (std::size_t i = 0; i < pt.size(); ++i) {
+    if (i == tagIdx || !looseId[i])
+      continue;
+    if (sameSign ? (charge[i] * tagCharge <= 0) : (charge[i] * tagCharge >= 0))
+      continue;
+    if (!(pt[i] > 3. && std::abs(eta[i]) < 2.4 &&
+          std::abs(double(dz[i]) - dz[tagIdx]) < 0.2 && std::isfinite(phi[i]) &&
+          std::isfinite(tagPhi)))
+      continue;
+    const double dr2 = deltaR2(tagEta, tagPhi, eta[i], phi[i]);
+    if (!(dr2 < 1.))
+      continue;
+    const ROOT::Math::PtEtaPhiMVector companion(pt[i], eta[i], phi[i], mass[i]);
+    const double mll = (tag + companion).M();
+    if (mll >= 0. && mll < 12. && pt[i] > best.compPt) {
+      best.mll = mll;
+      best.dR = std::sqrt(dr2);
+      best.compPt = pt[i];
+    }
+  }
+  return best;
+}
+
+template <typename Charge, typename Id>
+double lowMassDimuonMll(double tagPt, double tagEta, double tagPhi,
+                        int tagCharge, std::size_t tagIdx, const Vec_f &pt,
+                        const Vec_f &eta, const Vec_f &phi, const Vec_f &mass,
+                        const RVec<Charge> &charge, const RVec<Id> &looseId,
+                        const Vec_f &dz, bool sameSign = false) {
+  return lowMassDimuonPair(tagPt, tagEta, tagPhi, tagCharge, tagIdx, pt, eta,
+                           phi, mass, charge, looseId, dz, sameSign)
+      .mll;
+}
+
 RVec<double> vectDeltaR2(RVec<float> eta1, RVec<float> phi1, RVec<float> eta2,
                          RVec<float> phi2) {
   RVec<double> vect;
