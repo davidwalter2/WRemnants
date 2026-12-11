@@ -496,6 +496,18 @@ RVec<int> genPartFlavFromIdx(const RVec<int> &idx,
   return res;
 }
 
+// vals[idx] for each index, the default value of T (0) where the index is not
+// valid (-1 for unmatched muons)
+template <typename T>
+RVec<T> takeGenPartOrDefault(const RVec<T> &vals, const RVec<int> &idx) {
+  RVec<T> res(idx.size(), T{});
+  for (std::size_t i = 0; i < idx.size(); ++i) {
+    if (idx[i] >= 0 && idx[i] < static_cast<int>(vals.size()))
+      res[i] = vals[idx[i]];
+  }
+  return res;
+}
+
 // Index of the generator muon matched to each selected reco muon, under the
 // conditions of filterRecoMuonsByGenTruth (the generator match Muon_genPartIdx
 // given, e.g. that of the CVH track, stable muon, prompt if requirePrompt), -1
