@@ -3241,6 +3241,8 @@ def setup(
             if (
                 upsilon_procs_present
                 and not args.muonInsituEfficiency
+                # only the W histmaker has the option
+                and "upsilonIsoSF" in datagroups.getMetaInfo().get("args", {})
                 and datagroups.args_from_metadata("upsilonIsoSF") != "none"
             ):
                 # Check if nominal_upsilonIsoSF exists in any Upsilon member output
