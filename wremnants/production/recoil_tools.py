@@ -5,9 +5,17 @@ import hist
 import numpy as np
 import ROOT
 
+import narf.histutils
 from wremnants.production import generator_level_definitions
 from wremnants.utilities import binning, common, samples
 from wremnants.utilities.io_tools import input_tools
+
+# Keep compatibility with narf versions predating dense tensor staging.
+_recoil_fill_options = (
+    {"contiguous_tensor": True}
+    if hasattr(narf.histutils, "_tensor_fill_buffer")
+    else {}
+)
 
 
 def _load_tflite_interpreter(fIn):
@@ -1592,6 +1600,7 @@ class Recoil:
                 cols + [self.recoil_unc_stat_weights_with_nom],
                 tensor_axes=[self.recoil_var_ax_stat],
                 storage=storage_type,
+                **_recoil_fill_options,
             )
         )
         if self.nsyst > 0:
@@ -1650,6 +1659,7 @@ class Recoil:
                 cols_ + [self.recoil_unc_stat_weights_with_nom],
                 tensor_axes=[self.recoil_var_ax_stat],
                 storage=storage_type,
+                **_recoil_fill_options,
             )
         )
         if self.nsyst > 0:
