@@ -17,7 +17,7 @@ git -C narf archive "$narf_rev" narf | tar -x -C "$src"
 export PYTHONPATH="$src:$PYTHONPATH"
 git archive "$rev" wremnants scripts | tar -x -C "$src"
 ln -s "$PWD/wremnants-data" "$src/wremnants-data"
-# Reuse only the event-seeded Q/p draw from the earlier benchmark branch.
+# Reuse the event-seeded Q/p draw and its matching truth and covariance guards.
 # Both PR snapshots otherwise call gRandom, which depends on thread scheduling.
 python3 - "$src" "$mode" <<'PY'
 from pathlib import Path
@@ -40,6 +40,9 @@ def seeded(name):
     return f,f.read_text(),subprocess.check_output(["git","show","5ae6705f0:"+path],text=True)
 f,s,new=seeded("include/muon_calibration.hpp")
 s=s[:s.index("double smearGenQop(")]+new[new.index("RVec<double> smearGenQop("):new.index("int getGoodGenMuons0IdxInReco(")]+s[s.index("int getGoodGenMuons0IdxInReco("):]
+for func in ("filterRecoMuonsByGenTruth", "filterRecoMuonsByCovMat"):
+    start="RVec<bool> "+func+"("
+    s=s[:s.index(start)]+new[new.index(start):new.index("\n}",new.index(start))]+s[s.index("\n}",s.index(start)):]
 f.write_text("#include <random>\n"+s)
 f,s,new=seeded("muon_calibration.py")
 a="def define_matched_genSmeared_muon_kinematics("
