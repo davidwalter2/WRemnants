@@ -167,8 +167,7 @@ public:
     if (native_) {
       if (do_unc) {
         native_->evaluate_with_unc(pt, ut_para, ut_perp, ret.ut_para_corr(0),
-                                   ret.ut_perp_corr(0),
-                                   ret.unc_weights.data());
+                                   ret.ut_perp_corr(0), ret.unc_weights.data());
       } else {
         native_->evaluate_no_unc(pt, ut_para, ut_perp, ret.ut_para_corr(0),
                                  ret.ut_perp_corr(0));
@@ -207,16 +206,19 @@ public:
     return ret;
   }
 
-  // The calibrated recoil only, from the model function without the
-  // uncertainty weights (which are set to 1).
-  out_t corrected(const double &pt, const double &ut_para,
-                  const double &ut_perp) {
+  // The uncapped variation only reads the two corrected components.
+  struct components_t {
+    typename out_t::out_scalar_t ut_para_corr;
+    typename out_t::out_scalar_t ut_perp_corr;
+  };
 
-    out_t ret;
+  components_t corrected(const double &pt, const double &ut_para,
+                         const double &ut_perp) {
+
+    components_t ret;
     if (native_) {
       native_->evaluate_no_unc(pt, ut_para, ut_perp, ret.ut_para_corr(0),
                                ret.ut_perp_corr(0));
-      ret.unc_weights.setConstant(1.);
       return ret;
     }
     Eigen::TensorFixedSize<double, Eigen::Sizes<>> pt_tensor;
@@ -229,7 +231,6 @@ public:
     auto const inputs = std::tie(pt_tensor, ut_para_tensor, ut_perp_tensor);
     auto outputs = std::tie(ret.ut_para_corr, ret.ut_perp_corr);
     (*helper_no_unc_)(inputs, outputs);
-    ret.unc_weights.setConstant(1.);
     return ret;
   }
 
@@ -254,10 +255,11 @@ public:
                                   const double qt_max)
       : helper_(helper), qt_max_(qt_max) {}
 
-  out_t operator()(const double &pt, const double &ut_para,
-                   const double &ut_perp, const out_t &capped) {
+  typename RecoilCalibrationHelper<N_UNC>::components_t
+  operator()(const double &pt, const double &ut_para, const double &ut_perp,
+             const out_t &capped) {
     if (pt <= qt_max_) {
-      return capped;
+      return {capped.ut_para_corr, capped.ut_perp_corr};
     }
     return helper_.corrected(pt, ut_para, ut_perp);
   }

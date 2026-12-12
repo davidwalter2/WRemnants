@@ -1674,6 +1674,18 @@ class Recoil:
             )
         return df
 
+    def setup_recoil_stat(self):
+        # Materialize only the final weighted tensor. The explicit return
+        # type evaluates the Eigen expression before leaving the RDF lambda.
+        self.recoil_unc_stat_weights_with_nom = "recoil_unc_stat_weights_with_nom"
+        self.df = self.df.Define(
+            self.recoil_unc_stat_weights_with_nom,
+            "return decltype(recoil_corr.unc_weights)(nominal_weight * recoil_corr.unc_weights);",
+        )
+        self.recoil_var_ax_stat = hist.axis.Integer(
+            0, self.nstat, name="recoil_unc", underflow=False, overflow=False
+        )
+
     def setup_recoil_syst(self):
         """
         Weights of the systematic variations of the calibration, evaluated at the boson pt and the
@@ -1724,16 +1736,7 @@ class Recoil:
                 self.axis_mt,
             ]
 
-        # statistical uncertainties
-        self.df = self.df.Define("recoil_unc_stat_weights", "recoil_corr.unc_weights")
-        self.recoil_unc_stat_weights_with_nom = "recoil_unc_stat_weights_with_nom"
-        self.df = self.df.Define(
-            self.recoil_unc_stat_weights_with_nom,
-            "auto res = recoil_unc_stat_weights; res = nominal_weight*res; return res;",
-        )
-        self.recoil_var_ax_stat = hist.axis.Integer(
-            0, self.nstat, name="recoil_unc", underflow=False, overflow=False
-        )
+        self.setup_recoil_stat()
 
         # systematic uncertainties
         self.setup_recoil_syst()
@@ -1776,16 +1779,7 @@ class Recoil:
             cols = hNames
             axes = [self.axis_MET_pt, self.axis_mt, self.axis_recoil_magn]
 
-        # statistical uncertainties
-        self.df = self.df.Define("recoil_unc_stat_weights", "recoil_corr.unc_weights")
-        self.recoil_unc_stat_weights_with_nom = "recoil_unc_stat_weights_with_nom"
-        self.df = self.df.Define(
-            self.recoil_unc_stat_weights_with_nom,
-            "auto res = recoil_unc_stat_weights; res = nominal_weight*res; return res;",
-        )
-        self.recoil_var_ax_stat = hist.axis.Integer(
-            0, self.nstat, name="recoil_unc", underflow=False, overflow=False
-        )
+        self.setup_recoil_stat()
 
         # systematic uncertainties
         self.setup_recoil_syst()
