@@ -559,6 +559,7 @@ else:
     logger.info("Using smoothed scale factors and uncertainties")
     muon_efficiency_helper, muon_efficiency_helper_syst, muon_efficiency_helper_stat = (
         muon_efficiencies_smooth.make_muon_efficiency_helpers_smooth(
+            sparse_stat=True,
             filename=args.sfFile,
             era=era,
             what_analysis=thisAnalysis,

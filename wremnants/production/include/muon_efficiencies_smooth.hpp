@@ -5,6 +5,7 @@
 #include <array>
 #include <boost/histogram/axis.hpp>
 #include <eigen3/unsupported/Eigen/CXX11/Tensor>
+#include <type_traits>
 
 namespace wrem {
 
@@ -693,16 +694,19 @@ public:
 // deals with nominal and statistical variations
 ////
 //// BASE CLASS FOR HELPER_STAT
-template <int NEtaBins, int NPtEigenBins, int NCharges, typename HIST_SF>
+template <int NEtaBins, int NPtEigenBins, int NCharges, typename HIST_SF,
+          typename StatTensor = void>
 class muon_efficiency_smooth_helper_stat_base {
 public:
   muon_efficiency_smooth_helper_stat_base(HIST_SF &&sf_type)
       : sf_type_(std::make_shared<const HIST_SF>(std::move(sf_type))) {}
 
   // number of eta bins, number of eigen variations for pt axis, then 2 charges
-  using stat_tensor_t =
+  using dense_tensor_t =
       Eigen::TensorFixedSize<double,
                              Eigen::Sizes<NEtaBins, NPtEigenBins, NCharges>>;
+  using stat_tensor_t = std::conditional_t<std::is_void_v<StatTensor>,
+                                           dense_tensor_t, StatTensor>;
 
   int checkEffTypeInAxis(boost::histogram::axis::category<std::string> axis,
                          const std::string &match = "match") {
@@ -929,15 +933,15 @@ protected:
 
 // base template for one lepton case
 template <AnalysisType analysisType, int NEtaBins, int NPtEigenBins,
-          int NCharges, typename HIST_SF>
+          int NCharges, typename HIST_SF, typename StatTensor = void>
 class muon_efficiency_smooth_helper_stat
-    : public muon_efficiency_smooth_helper_stat_base<NEtaBins, NPtEigenBins,
-                                                     NCharges, HIST_SF> {
+    : public muon_efficiency_smooth_helper_stat_base<
+          NEtaBins, NPtEigenBins, NCharges, HIST_SF, StatTensor> {
 
 public:
   using stat_base_t =
       muon_efficiency_smooth_helper_stat_base<NEtaBins, NPtEigenBins, NCharges,
-                                              HIST_SF>;
+                                              HIST_SF, StatTensor>;
   using tensor_t = typename stat_base_t::stat_tensor_t;
 
   using stat_base_t::stat_base_t;
@@ -951,16 +955,17 @@ public:
 };
 
 // specialization for two-lepton case Wlike
-template <int NEtaBins, int NPtEigenBins, int NCharges, typename HIST_SF>
-class muon_efficiency_smooth_helper_stat<AnalysisType::Wlike, NEtaBins,
-                                         NPtEigenBins, NCharges, HIST_SF>
-    : public muon_efficiency_smooth_helper_stat_base<NEtaBins, NPtEigenBins,
-                                                     NCharges, HIST_SF> {
+template <int NEtaBins, int NPtEigenBins, int NCharges, typename HIST_SF,
+          typename StatTensor>
+class muon_efficiency_smooth_helper_stat<
+    AnalysisType::Wlike, NEtaBins, NPtEigenBins, NCharges, HIST_SF, StatTensor>
+    : public muon_efficiency_smooth_helper_stat_base<
+          NEtaBins, NPtEigenBins, NCharges, HIST_SF, StatTensor> {
 
 public:
   using stat_base_t =
       muon_efficiency_smooth_helper_stat_base<NEtaBins, NPtEigenBins, NCharges,
-                                              HIST_SF>;
+                                              HIST_SF, StatTensor>;
   using tensor_t = typename stat_base_t::stat_tensor_t;
 
   using stat_base_t::stat_base_t;
@@ -984,16 +989,18 @@ public:
 };
 
 // specialization for two-lepton case Dilepton
-template <int NEtaBins, int NPtEigenBins, int NCharges, typename HIST_SF>
+template <int NEtaBins, int NPtEigenBins, int NCharges, typename HIST_SF,
+          typename StatTensor>
 class muon_efficiency_smooth_helper_stat<AnalysisType::Dilepton, NEtaBins,
-                                         NPtEigenBins, NCharges, HIST_SF>
-    : public muon_efficiency_smooth_helper_stat_base<NEtaBins, NPtEigenBins,
-                                                     NCharges, HIST_SF> {
+                                         NPtEigenBins, NCharges, HIST_SF,
+                                         StatTensor>
+    : public muon_efficiency_smooth_helper_stat_base<
+          NEtaBins, NPtEigenBins, NCharges, HIST_SF, StatTensor> {
 
 public:
   using stat_base_t =
       muon_efficiency_smooth_helper_stat_base<NEtaBins, NPtEigenBins, NCharges,
-                                              HIST_SF>;
+                                              HIST_SF, StatTensor>;
   using tensor_t = typename stat_base_t::stat_tensor_t;
 
   using stat_base_t::stat_base_t;
@@ -1017,15 +1024,15 @@ public:
 
 // base template for one lepton case
 template <AnalysisType analysisType, int NEtaBins, int NPtEigenBins,
-          int NCharges, typename HIST_SF>
+          int NCharges, typename HIST_SF, typename StatTensor = void>
 class muon_efficiency_smooth_helper_stat_iso
-    : public muon_efficiency_smooth_helper_stat_base<NEtaBins, NPtEigenBins,
-                                                     NCharges, HIST_SF> {
+    : public muon_efficiency_smooth_helper_stat_base<
+          NEtaBins, NPtEigenBins, NCharges, HIST_SF, StatTensor> {
 
 public:
   using stat_base_t =
       muon_efficiency_smooth_helper_stat_base<NEtaBins, NPtEigenBins, NCharges,
-                                              HIST_SF>;
+                                              HIST_SF, StatTensor>;
   using tensor_t = typename stat_base_t::stat_tensor_t;
 
   using stat_base_t::stat_base_t;
@@ -1041,16 +1048,17 @@ public:
 };
 
 // specialization for two-lepton case Wlike
-template <int NEtaBins, int NPtEigenBins, int NCharges, typename HIST_SF>
-class muon_efficiency_smooth_helper_stat_iso<AnalysisType::Wlike, NEtaBins,
-                                             NPtEigenBins, NCharges, HIST_SF>
-    : public muon_efficiency_smooth_helper_stat_base<NEtaBins, NPtEigenBins,
-                                                     NCharges, HIST_SF> {
+template <int NEtaBins, int NPtEigenBins, int NCharges, typename HIST_SF,
+          typename StatTensor>
+class muon_efficiency_smooth_helper_stat_iso<
+    AnalysisType::Wlike, NEtaBins, NPtEigenBins, NCharges, HIST_SF, StatTensor>
+    : public muon_efficiency_smooth_helper_stat_base<
+          NEtaBins, NPtEigenBins, NCharges, HIST_SF, StatTensor> {
 
 public:
   using stat_base_t =
       muon_efficiency_smooth_helper_stat_base<NEtaBins, NPtEigenBins, NCharges,
-                                              HIST_SF>;
+                                              HIST_SF, StatTensor>;
   using tensor_t = typename stat_base_t::stat_tensor_t;
 
   using stat_base_t::stat_base_t;
@@ -1075,16 +1083,18 @@ public:
 };
 
 // specialization for two-lepton case Dilepton
-template <int NEtaBins, int NPtEigenBins, int NCharges, typename HIST_SF>
+template <int NEtaBins, int NPtEigenBins, int NCharges, typename HIST_SF,
+          typename StatTensor>
 class muon_efficiency_smooth_helper_stat_iso<AnalysisType::Dilepton, NEtaBins,
-                                             NPtEigenBins, NCharges, HIST_SF>
-    : public muon_efficiency_smooth_helper_stat_base<NEtaBins, NPtEigenBins,
-                                                     NCharges, HIST_SF> {
+                                             NPtEigenBins, NCharges, HIST_SF,
+                                             StatTensor>
+    : public muon_efficiency_smooth_helper_stat_base<
+          NEtaBins, NPtEigenBins, NCharges, HIST_SF, StatTensor> {
 
 public:
   using stat_base_t =
       muon_efficiency_smooth_helper_stat_base<NEtaBins, NPtEigenBins, NCharges,
-                                              HIST_SF>;
+                                              HIST_SF, StatTensor>;
   using tensor_t = typename stat_base_t::stat_tensor_t;
 
   using stat_base_t::stat_base_t;
@@ -1114,15 +1124,15 @@ public:
 //
 // base template for one lepton case
 template <AnalysisType analysisType, int NEtaBins, int NPtEigenBins,
-          int NCharges, typename HIST_SF>
+          int NCharges, typename HIST_SF, typename StatTensor = void>
 class muon_efficiency_smooth_helper_stat_utDep
-    : public muon_efficiency_smooth_helper_stat_base<NEtaBins, NPtEigenBins,
-                                                     NCharges, HIST_SF> {
+    : public muon_efficiency_smooth_helper_stat_base<
+          NEtaBins, NPtEigenBins, NCharges, HIST_SF, StatTensor> {
 
 public:
   using stat_base_t =
       muon_efficiency_smooth_helper_stat_base<NEtaBins, NPtEigenBins, NCharges,
-                                              HIST_SF>;
+                                              HIST_SF, StatTensor>;
   using tensor_t = typename stat_base_t::stat_tensor_t;
 
   using stat_base_t::stat_base_t;
@@ -1136,16 +1146,17 @@ public:
 };
 
 // specialization for two-lepton case Wlike
-template <int NEtaBins, int NPtEigenBins, int NCharges, typename HIST_SF>
-class muon_efficiency_smooth_helper_stat_utDep<AnalysisType::Wlike, NEtaBins,
-                                               NPtEigenBins, NCharges, HIST_SF>
-    : public muon_efficiency_smooth_helper_stat_base<NEtaBins, NPtEigenBins,
-                                                     NCharges, HIST_SF> {
+template <int NEtaBins, int NPtEigenBins, int NCharges, typename HIST_SF,
+          typename StatTensor>
+class muon_efficiency_smooth_helper_stat_utDep<
+    AnalysisType::Wlike, NEtaBins, NPtEigenBins, NCharges, HIST_SF, StatTensor>
+    : public muon_efficiency_smooth_helper_stat_base<
+          NEtaBins, NPtEigenBins, NCharges, HIST_SF, StatTensor> {
 
 public:
   using stat_base_t =
       muon_efficiency_smooth_helper_stat_base<NEtaBins, NPtEigenBins, NCharges,
-                                              HIST_SF>;
+                                              HIST_SF, StatTensor>;
   using tensor_t = typename stat_base_t::stat_tensor_t;
 
   using stat_base_t::stat_base_t;
@@ -1170,16 +1181,18 @@ public:
 };
 
 // specialization for two-lepton case Dilepton
-template <int NEtaBins, int NPtEigenBins, int NCharges, typename HIST_SF>
+template <int NEtaBins, int NPtEigenBins, int NCharges, typename HIST_SF,
+          typename StatTensor>
 class muon_efficiency_smooth_helper_stat_utDep<AnalysisType::Dilepton, NEtaBins,
-                                               NPtEigenBins, NCharges, HIST_SF>
-    : public muon_efficiency_smooth_helper_stat_base<NEtaBins, NPtEigenBins,
-                                                     NCharges, HIST_SF> {
+                                               NPtEigenBins, NCharges, HIST_SF,
+                                               StatTensor>
+    : public muon_efficiency_smooth_helper_stat_base<
+          NEtaBins, NPtEigenBins, NCharges, HIST_SF, StatTensor> {
 
 public:
   using stat_base_t =
       muon_efficiency_smooth_helper_stat_base<NEtaBins, NPtEigenBins, NCharges,
-                                              HIST_SF>;
+                                              HIST_SF, StatTensor>;
   using tensor_t = typename stat_base_t::stat_tensor_t;
 
   using stat_base_t::stat_base_t;
@@ -1203,15 +1216,15 @@ public:
 
 // base template for one lepton case
 template <AnalysisType analysisType, int NEtaBins, int NPtEigenBins,
-          int NCharges, typename HIST_SF>
+          int NCharges, typename HIST_SF, typename StatTensor = void>
 class muon_efficiency_smooth_helper_stat_iso_utDep
-    : public muon_efficiency_smooth_helper_stat_base<NEtaBins, NPtEigenBins,
-                                                     NCharges, HIST_SF> {
+    : public muon_efficiency_smooth_helper_stat_base<
+          NEtaBins, NPtEigenBins, NCharges, HIST_SF, StatTensor> {
 
 public:
   using stat_base_t =
       muon_efficiency_smooth_helper_stat_base<NEtaBins, NPtEigenBins, NCharges,
-                                              HIST_SF>;
+                                              HIST_SF, StatTensor>;
   using tensor_t = typename stat_base_t::stat_tensor_t;
 
   using stat_base_t::stat_base_t;
@@ -1227,16 +1240,17 @@ public:
 };
 
 // specialization for two-lepton case Wlike
-template <int NEtaBins, int NPtEigenBins, int NCharges, typename HIST_SF>
+template <int NEtaBins, int NPtEigenBins, int NCharges, typename HIST_SF,
+          typename StatTensor>
 class muon_efficiency_smooth_helper_stat_iso_utDep<
-    AnalysisType::Wlike, NEtaBins, NPtEigenBins, NCharges, HIST_SF>
-    : public muon_efficiency_smooth_helper_stat_base<NEtaBins, NPtEigenBins,
-                                                     NCharges, HIST_SF> {
+    AnalysisType::Wlike, NEtaBins, NPtEigenBins, NCharges, HIST_SF, StatTensor>
+    : public muon_efficiency_smooth_helper_stat_base<
+          NEtaBins, NPtEigenBins, NCharges, HIST_SF, StatTensor> {
 
 public:
   using stat_base_t =
       muon_efficiency_smooth_helper_stat_base<NEtaBins, NPtEigenBins, NCharges,
-                                              HIST_SF>;
+                                              HIST_SF, StatTensor>;
   using tensor_t = typename stat_base_t::stat_tensor_t;
 
   using stat_base_t::stat_base_t;
@@ -1260,16 +1274,18 @@ public:
 };
 
 // specialization for two-lepton case Dilepton
-template <int NEtaBins, int NPtEigenBins, int NCharges, typename HIST_SF>
+template <int NEtaBins, int NPtEigenBins, int NCharges, typename HIST_SF,
+          typename StatTensor>
 class muon_efficiency_smooth_helper_stat_iso_utDep<
-    AnalysisType::Dilepton, NEtaBins, NPtEigenBins, NCharges, HIST_SF>
-    : public muon_efficiency_smooth_helper_stat_base<NEtaBins, NPtEigenBins,
-                                                     NCharges, HIST_SF> {
+    AnalysisType::Dilepton, NEtaBins, NPtEigenBins, NCharges, HIST_SF,
+    StatTensor>
+    : public muon_efficiency_smooth_helper_stat_base<
+          NEtaBins, NPtEigenBins, NCharges, HIST_SF, StatTensor> {
 
 public:
   using stat_base_t =
       muon_efficiency_smooth_helper_stat_base<NEtaBins, NPtEigenBins, NCharges,
-                                              HIST_SF>;
+                                              HIST_SF, StatTensor>;
   using tensor_t = typename stat_base_t::stat_tensor_t;
 
   using stat_base_t::stat_base_t;
