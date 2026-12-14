@@ -308,6 +308,16 @@ datasets = getDatasets(
 )
 
 # dilepton invariant mass cuts
+if args.muonResponseFolded and (
+    args.muonScaleVariation != "smearingWeightsSplines"
+    or args.muonResponseSplines != "quantile"
+    or args.noSmearing
+):
+    raise ValueError(
+        "Option --muonResponseFolded needs '--muonScaleVariation smearingWeightsSplines' "
+        "and '--muonResponseSplines quantile' (and the smearing, no --noSmearing)."
+    )
+
 mass_min, mass_max = binning.get_default_mz_window()
 
 ewMassBins = binning.make_bw_binning(mass=91.1535, width=2.4932, initialStep=0.010)
@@ -842,6 +852,24 @@ smearing_helper, smearing_uncertainty_helper = (
     else muon_calibration.make_muon_smearing_helpers(
         scale_var_method=args.muonScaleVariation,
     )
+)
+
+folded_response_helpers = (
+    muon_calibration.make_folded_response_helpers(
+        diff_weights_helper,
+        resolution_helper=smearing_uncertainty_helper,
+        scale_helpers={
+            "muonScaleSyst_responseWeights": data_jpsi_crctn_unc_helper,
+            "muonScaleClosSyst_responseWeights": closure_unc_helper,
+            "muonScaleClosASyst_responseWeights": closure_unc_helper_A,
+            "muonScaleClosMSyst_responseWeights": closure_unc_helper_M,
+        },
+        ipw=args.muonResponseFoldedPWindowFloor > 0,
+        pwindow_floor=max(args.muonResponseFoldedPWindowFloor, 0.0),
+        n_legs=2,
+    )
+    if args.muonResponseFolded
+    else None
 )
 
 smearinggradhelper = muon_calibration.make_smearing_grad_helper()
@@ -2420,6 +2448,28 @@ def build_graph(df, dataset):
                         base_name=channel,
                     )
 
+                    if channel == "nominal" and folded_response_helpers is not None:
+                        df = muon_calibration.add_folded_response_hists_dilepton(
+                            df,
+                            axes,
+                            cols,
+                            results,
+                            folded_response_helpers,
+                            reco_sel_GF,
+                            pt_range=(args.pt[1], args.pt[2]),
+                            mass_range=(mass_min, mass_max),
+                            first_muon="firstMuons",
+                            second_muon="secondMuons",
+                            iso_branch=isoBranch,
+                            iso_modes=(
+                                (1, 1)
+                                if insituMode
+                                else (args.muonIsolation[0], args.muonIsolation[1])
+                            ),
+                            iso_thresh=isoThreshold,
+                            base_name=channel,
+                        )
+
                     # pixel multiplicity uncertainties, only for the v9 CVH refit: the v15
                     # track fit fixes the pixel hit multiplicity
                     if args.nanoVersion == "v9":
@@ -2430,9 +2480,11 @@ def build_graph(df, dataset):
                             cols,
                             pixel_multiplicity_cols,
                             pixel_multiplicity_uncertainty_helper,
-                            pixel_multiplicity_uncertainty_helper_stat
-                            if args.pixelMultiplicityStat
-                            else None,
+                            (
+                                pixel_multiplicity_uncertainty_helper_stat
+                                if args.pixelMultiplicityStat
+                                else None
+                            ),
                             base_name=channel,
                         )
 
@@ -2601,6 +2653,10 @@ logger.debug(f"Datasets are {[d.name for d in datasets]}")
 resultdict = narf.build_and_run(datasets[::-1], build_graph)
 for channel in systematics.insitu_category_index:
     systematics.normalize_ps_weight_hists(resultdict, base_name=channel)
+if folded_response_helpers is not None:
+    muon_calibration.convert_folded_response_hists(
+        resultdict, folded_response_helpers, base_names=("nominal",)
+    )
 
 if not args.noScaleToData:
     scale_to_data(resultdict)
