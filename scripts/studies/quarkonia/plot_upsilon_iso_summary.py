@@ -19,6 +19,7 @@ from wums import output_tools, plot_tools
 hep.style.use(hep.style.ROOT)
 
 AXIS_LABELS = {
+    "eta": r"$\eta^{\mu}$",
     "abseta": r"$|\eta^{\mu}|$",
     "pt": r"$p_{\mathrm{T}}^{\mu}$ (GeV)",
     "dR": r"$\Delta R(\mu, \mu_{\mathrm{comp}})$",
@@ -162,13 +163,14 @@ def plot_eff_and_sf_1d(
 
     if cheb_lin_3d is not None:
         pn = aggregate_3d_to_1d(cheb_lin_3d, axis_name)
+        lbl_lin = getattr(args, "chebLinearLabel", "Linear-Chebyshev (PR #709)")
         ax_top.plot(
             pn["x"],
             pn["eps_data"],
             "--",
             color="#2ca02c",
             linewidth=2.0,
-            label="3D Linear-Chebyshev (PR #709)",
+            label=lbl_lin,
         )
         ax_bot.plot(
             pn["x"],
@@ -176,7 +178,7 @@ def plot_eff_and_sf_1d(
             "--",
             color="#2ca02c",
             linewidth=2.0,
-            label="3D Linear-Chebyshev",
+            label=lbl_lin,
         )
 
     if extra_curves:
@@ -259,13 +261,14 @@ def plot_eff_and_sf_1d(
         )
     if cheb_lin_3d is not None:
         pn = aggregate_3d_to_1d(cheb_lin_3d, axis_name)
+        lbl_lin = getattr(args, "chebLinearLabel", "Linear-Chebyshev (PR #709)")
         ax.plot(
             pn["x"],
             pn["sf_fail"],
             "--",
             color="#2ca02c",
             lw=2.0,
-            label="3D Linear-Chebyshev",
+            label=lbl_lin,
         )
     if axis_name == "dR":
         ax.axvline(0.40, color="gray", linestyle=":", linewidth=1.4)
@@ -287,6 +290,16 @@ def main():
     parser.add_argument(
         "--fitdir", required=True, help="Directory with summary_*.json files"
     )
+    parser.add_argument(
+        "--chebLinearJson",
+        default=None,
+        help="Optional explicit path to linear-Chebyshev summary JSON",
+    )
+    parser.add_argument(
+        "--chebLinearLabel",
+        default="Linear-Chebyshev (PR #709)",
+        help="Legend label for linear-Chebyshev curve",
+    )
     parser.add_argument("-o", "--outdir", required=True, help="Web output directory")
     args = parser.parse_args()
 
@@ -295,13 +308,15 @@ def main():
     logit_3d_path = os.path.join(args.fitdir, "summary_3d_cheb_logit_bkg2.json")
     if not os.path.exists(logit_3d_path):
         logit_3d_path = os.path.join(args.fitdir, "summary_3d_cheb_logit.json")
-    lin_3d_path = os.path.join(args.fitdir, "summary_3d_cheb_linear_bkg2.json")
+    lin_3d_path = args.chebLinearJson or os.path.join(
+        args.fitdir, "summary_3d_cheb_linear_bkg2.json"
+    )
     if not os.path.exists(lin_3d_path):
         lin_3d_path = os.path.join(args.fitdir, "summary_3d_cheb_linear.json")
     cheb_logit_3d = load_json(logit_3d_path) if os.path.exists(logit_3d_path) else None
     cheb_lin_3d = load_json(lin_3d_path) if os.path.exists(lin_3d_path) else None
 
-    for ax_name in ["abseta", "pt", "dR", "compPt"]:
+    for ax_name in ["eta", "abseta", "pt", "dR", "compPt"]:
         p_bin = os.path.join(args.fitdir, f"summary_1d_{ax_name}_binned.json")
         if not os.path.exists(p_bin):
             continue
