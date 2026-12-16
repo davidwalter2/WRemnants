@@ -34,8 +34,8 @@ DATASET_TO_STATE = {
 }
 
 
-def eval_sf_for_bin(bundle, state_idx, abseta_val, pt_val, dr_val, e_mc):
-    """Evaluate (sf_pass, sf_fail) for a given (|eta|, pT, dR) bin from a fitted bundle."""
+def eval_sf_for_bin(bundle, state_idx, eta_val, pt_val, dr_val, e_mc):
+    """Evaluate (sf_pass, sf_fail) for a given (eta, pT, dR) bin from a fitted bundle."""
     summary = bundle["summary"]
     mode = summary["mode"]
     kin_axes = bundle["kin_axes"]
@@ -44,11 +44,15 @@ def eval_sf_for_bin(bundle, state_idx, abseta_val, pt_val, dr_val, e_mc):
 
     # Map values to fit axes
     ax_map = {ax.name: ax for ax in kin_axes}
+    eta_ax_name = "eta" if "eta" in ax_map else "abseta"
+    eta_coord_val = eta_val if eta_ax_name == "eta" else abs(eta_val)
     if mode == "binned":
         # Direct cell lookup
         coords = []
         for ax in kin_axes:
-            v = {"abseta": abseta_val, "pt": pt_val, "dR": dr_val}[ax.name]
+            v = {"eta": eta_val, "abseta": abs(eta_val), "pt": pt_val, "dR": dr_val}[
+                ax.name
+            ]
             idx = int(np.clip(ax.index(v), 0, ax.size - 1))
             coords.append(idx)
         coord_t = tuple(coords)
@@ -66,42 +70,52 @@ def eval_sf_for_bin(bundle, state_idx, abseta_val, pt_val, dr_val, e_mc):
             )
             P_val = float(bundle["B_state"][state_idx][best_ic] @ theta)
     else:
-        # Smooth Chebyshev evaluation at arbitrary (|eta|, pT, dR)
-        eta_ax = ax_map["abseta"]
+        # Smooth Chebyshev evaluation at arbitrary (eta/|eta|, pT[, dR])
+        eta_ax = ax_map[eta_ax_name]
         pt_ax = ax_map["pt"]
-        dr_ax = ax_map["dR"]
-        ie = int(np.clip(eta_ax.index(abseta_val), 0, eta_ax.size - 1))
-        idr_fit = int(np.clip(dr_ax.index(dr_val), 0, dr_ax.size - 1))
+        ie = int(np.clip(eta_ax.index(eta_coord_val), 0, eta_ax.size - 1))
         pt_lo, pt_hi = float(pt_ax.edges[0]), float(pt_ax.edges[-1])
-        dr_lo, dr_hi = float(dr_ax.edges[0]), float(dr_ax.edges[-1])
         x_pt = 2.0 * (np.clip(pt_val, pt_lo, pt_hi) - pt_lo) / (pt_hi - pt_lo) - 1.0
-        split_cone = summary.get("splitConeDR", False) and (dr_lo < 0.40 - 1e-6)
-        if split_cone:
-            x_dr = 2.0 * (np.clip(dr_val, 0.40, 1.00) - 0.40) / (1.00 - 0.40) - 1.0
+        has_dr = "dR" in ax_map
+        if has_dr:
+            dr_ax = ax_map["dR"]
+            idr_fit = int(np.clip(dr_ax.index(dr_val), 0, dr_ax.size - 1))
+            dr_lo, dr_hi = float(dr_ax.edges[0]), float(dr_ax.edges[-1])
+            split_cone = summary.get("splitConeDR", False) and (dr_lo < 0.40 - 1e-6)
+            if split_cone:
+                x_dr = 2.0 * (np.clip(dr_val, 0.40, 1.00) - 0.40) / (1.00 - 0.40) - 1.0
+            else:
+                x_dr = (
+                    2.0 * (np.clip(dr_val, dr_lo, dr_hi) - dr_lo) / (dr_hi - dr_lo)
+                    - 1.0
+                )
         else:
-            x_dr = 2.0 * (np.clip(dr_val, dr_lo, dr_hi) - dr_lo) / (dr_hi - dr_lo) - 1.0
+            idr_fit = -1
+            x_dr = 0.0
 
         P_val = 0.0
         for pname, tval in zip(param_names, theta):
-            if pname == f"effIso_abseta{ie}_c0":
+            if pname == f"effIso_{eta_ax_name}{ie}_c0":
                 P_val += tval
             elif pname.startswith("effIso_pt_c"):
                 k = int(pname.split("_c")[1])
                 P_val += tval * float(cheb_eval(k, x_pt))
-            elif pname.startswith("effIso_dR_c"):
+            elif has_dr and pname.startswith("effIso_dR_c"):
                 m = int(pname.split("_c")[1])
                 P_val += tval * float(cheb_eval(m, x_dr))
-            elif pname == "effIso_pt1_dR1":
+            elif has_dr and pname == "effIso_pt1_dR1":
                 P_val += tval * float(cheb_eval(1, x_pt) * cheb_eval(1, x_dr))
-            elif pname.startswith(f"effIso_abseta{ie}_pt") and "_dR" not in pname:
+            elif (
+                pname.startswith(f"effIso_{eta_ax_name}{ie}_pt") and "_dR" not in pname
+            ):
                 k = int(pname.split("_pt")[1])
                 P_val += tval * float(cheb_eval(k, x_pt))
-            elif pname.startswith(f"effIso_abseta{ie}_dR"):
+            elif has_dr and pname.startswith(f"effIso_{eta_ax_name}{ie}_dR"):
                 m = int(pname.split("_dR")[1])
                 P_val += tval * float(cheb_eval(m, x_dr))
-            elif pname == f"effIso_abseta{ie}_pt1_dR1":
+            elif has_dr and pname == f"effIso_{eta_ax_name}{ie}_pt1_dR1":
                 P_val += tval * float(cheb_eval(1, x_pt) * cheb_eval(1, x_dr))
-            elif pname == f"effIso_inCone_dR{idr_fit}":
+            elif has_dr and pname == f"effIso_inCone_dR{idr_fit}":
                 P_val += tval
             elif pname == f"effIso_delta_{UPSILON_PROCS[state_idx]}":
                 P_val += tval
@@ -138,13 +152,9 @@ def main():
     proj_mll_new = {}
     with h5py.File(args.infile, "r") as fin:
         results = {}
-        meta_info = None
         for k in fin.keys():
-            val = ioutils.pickle_load_h5py(fin[k])
-            if k == "meta_info":
-                meta_info = val
-            else:
-                results[k] = val
+            if k != "meta_info":
+                results[k] = ioutils.pickle_load_h5py(fin[k])
 
         for dname, s_idx in DATASET_TO_STATE.items():
             if dname not in results:
@@ -167,35 +177,60 @@ def main():
             v_out = h_new.view(flow=False)
 
             n_eta = len(eta_c)
-            half = n_eta // 2
-            for ie_pos in range(half):
-                ie_neg = half - 1 - ie_pos
-                ie_hi = half + ie_pos
-                abseta_val = abs(float(eta_c[ie_hi]))
-                for ip, pt_val in enumerate(pt_c):
-                    for idr, dr_val in enumerate(dr_c):
-                        p_sum = float(
-                            v_in.value[:, ie_neg, ip, idr, :, 0].sum()
-                            + v_in.value[:, ie_hi, ip, idr, :, 0].sum()
-                        )
-                        f_sum = float(
-                            v_in.value[:, ie_neg, ip, idr, :, 1:].sum()
-                            + v_in.value[:, ie_hi, ip, idr, :, 1:].sum()
-                        )
-                        e_mc = p_sum / (p_sum + f_sum) if (p_sum + f_sum) > 0 else 0.90
-                        sf_p, sf_f = eval_sf_for_bin(
-                            bundle,
-                            s_idx,
-                            abseta_val,
-                            float(pt_val),
-                            float(dr_val),
-                            e_mc,
-                        )
-                        for ie in (ie_neg, ie_hi):
+            signed_eta_bundle = any(ax.name == "eta" for ax in bundle["kin_axes"])
+            if signed_eta_bundle:
+                for ie, eta_val in enumerate(eta_c):
+                    for ip, pt_val in enumerate(pt_c):
+                        for idr, dr_val in enumerate(dr_c):
+                            p_sum = float(v_in.value[:, ie, ip, idr, :, 0].sum())
+                            f_sum = float(v_in.value[:, ie, ip, idr, :, 1:].sum())
+                            e_mc = (
+                                p_sum / (p_sum + f_sum) if (p_sum + f_sum) > 0 else 0.90
+                            )
+                            sf_p, sf_f = eval_sf_for_bin(
+                                bundle,
+                                s_idx,
+                                float(eta_val),
+                                float(pt_val),
+                                float(dr_val),
+                                e_mc,
+                            )
                             v_out.value[:, ie, ip, idr, :, 0] *= sf_p
                             v_out.variance[:, ie, ip, idr, :, 0] *= sf_p**2
                             v_out.value[:, ie, ip, idr, :, 1:] *= sf_f
                             v_out.variance[:, ie, ip, idr, :, 1:] *= sf_f**2
+            else:
+                half = n_eta // 2
+                for ie_pos in range(half):
+                    ie_neg = half - 1 - ie_pos
+                    ie_hi = half + ie_pos
+                    abseta_val = abs(float(eta_c[ie_hi]))
+                    for ip, pt_val in enumerate(pt_c):
+                        for idr, dr_val in enumerate(dr_c):
+                            p_sum = float(
+                                v_in.value[:, ie_neg, ip, idr, :, 0].sum()
+                                + v_in.value[:, ie_hi, ip, idr, :, 0].sum()
+                            )
+                            f_sum = float(
+                                v_in.value[:, ie_neg, ip, idr, :, 1:].sum()
+                                + v_in.value[:, ie_hi, ip, idr, :, 1:].sum()
+                            )
+                            e_mc = (
+                                p_sum / (p_sum + f_sum) if (p_sum + f_sum) > 0 else 0.90
+                            )
+                            sf_p, sf_f = eval_sf_for_bin(
+                                bundle,
+                                s_idx,
+                                abseta_val,
+                                float(pt_val),
+                                float(dr_val),
+                                e_mc,
+                            )
+                            for ie in (ie_neg, ie_hi):
+                                v_out.value[:, ie, ip, idr, :, 0] *= sf_p
+                                v_out.variance[:, ie, ip, idr, :, 0] *= sf_p**2
+                                v_out.value[:, ie, ip, idr, :, 1:] *= sf_f
+                                v_out.variance[:, ie, ip, idr, :, 1:] *= sf_f**2
 
             out["lowMassDimuonIso_zPoleSF"] = ioutils.H5PickleProxy(h_zpole)
             out["lowMassDimuonIso"] = ioutils.H5PickleProxy(h_new)

@@ -210,7 +210,7 @@ def load_prepared_hists(
     )
 
     def _prep(h):
-        if project_axis != "compPt" and not signed_eta:
+        if project_axis not in ("compPt", "eta_pt", "eta") and not signed_eta:
             h = fold_abseta(h)
         h = collapse_mt_and_iso(h, mt_region=mt_region)
         if rebin_mll > 1:
@@ -249,6 +249,9 @@ def load_prepared_hists(
             h = rebin_variable_axis(h, "pt", pt_edges)
         if project_axis == "none":
             return h
+        if project_axis == "eta_pt":
+            keep = ["mll", "eta", "pt", "isoCat"]
+            return h.project(*keep)
         if project_axis == "abseta_pt":
             keep = ["mll", "abseta", "pt", "isoCat"]
             return h.project(*keep)
@@ -921,9 +924,9 @@ def main():
     )
     parser.add_argument(
         "--projectAxis",
-        choices=["none", "abseta_pt", "abseta", "pt", "dR", "compPt"],
+        choices=["none", "eta_pt", "abseta_pt", "eta", "abseta", "pt", "dR", "compPt"],
         default="none",
-        help="Fit full 3D grid ('none'), 2D ('abseta_pt'), or a 1D projection",
+        help="Fit full 3D grid ('none'), 2D ('eta_pt' or 'abseta_pt'), or a 1D projection",
     )
     parser.add_argument(
         "--mtRegion",
@@ -1019,6 +1022,7 @@ def main():
         rebin_mll=args.rebinMll,
         dr_edges=dr_edges,
         pt_edges=args.ptEdges,
+        signed_eta=args.projectAxis in ("eta_pt", "eta"),
     )
 
     (
