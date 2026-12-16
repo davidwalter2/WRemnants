@@ -304,9 +304,10 @@ def plot_sf_vs_pt_by_eta(summary, outdir, args, suffix=""):
     palette = ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b"]
     color_map = {k: palette[i % len(palette)] for i, k in enumerate(abseta_keys)}
 
-    # Evaluate smooth Chebyshev curves for SF_iso when mode == cheb_linear
+    # Evaluate smooth Chebyshev curves + exact covariance error bands for SF_iso
     param_names = summary.get("param_names", [])
     theta = np.asarray(summary.get("theta", []), dtype=float)
+    cov_theta = np.asarray(summary.get("cov_theta", []), dtype=float)
     pt_edges_all = sorted(set(e for r in summary["cells"] for e in r["bounds"]["pt"]))
     pt_lo, pt_hi = pt_edges_all[0], pt_edges_all[-1]
     pt_grid = np.linspace(pt_lo, pt_hi, 200)
@@ -315,13 +316,14 @@ def plot_sf_vs_pt_by_eta(summary, outdir, args, suffix=""):
         summary.get("mode") == "cheb_linear"
         and summary.get("etaMode") == "decorr"
         and len(theta) == len(param_names)
+        and cov_theta.shape == (len(theta), len(theta))
     )
 
     for quantity, ylabel, ylim, fname in [
         (
             "sf_pass",
             r"$\mathrm{SF}_{\mathrm{iso}} = \varepsilon_{\mathrm{Data}} / \varepsilon_{\mathrm{MC}}$",
-            (0.81, 1.04),
+            (0.80, 1.05),
             f"upsilon_iso_sf_vs_pt_by_eta{suffix}",
         ),
         (
@@ -347,6 +349,7 @@ def plot_sf_vs_pt_by_eta(summary, outdir, args, suffix=""):
             ls = "-" if is_pos else "--"
             mk = "o" if is_pos else "s"
             mfc = col if is_pos else "white"
+            band_alpha = 0.16 if is_pos else 0.11
             lbl = rf"$\eta \in [{lo:+.1f},\,{hi:+.1f})$"
 
             xs = np.array([r["centers"]["pt"] for r in rows], dtype=float)
@@ -354,41 +357,55 @@ def plot_sf_vs_pt_by_eta(summary, outdir, args, suffix=""):
             yerr = np.array([r[f"{quantity}_err"] for r in rows], dtype=float)
 
             if quantity == "sf_pass" and use_smooth:
-                p_grid = np.zeros_like(pt_grid)
-                for pname, tval in zip(param_names, theta):
+                # Build exact design matrix G (len(pt_grid), n_params) for this eta bin
+                G = np.zeros((len(pt_grid), len(param_names)), dtype=float)
+                for ip, pname in enumerate(param_names):
                     if pname == f"effIso_eta{ie}_c0":
-                        p_grid += tval
+                        G[:, ip] = 1.0
                     elif pname == f"effIso_eta{ie}_pt1":
-                        p_grid += tval * x_grid
+                        G[:, ip] = x_grid
                     elif pname == f"effIso_eta{ie}_pt2":
-                        p_grid += tval * (2.0 * x_grid * x_grid - 1.0)
-                ax.plot(
-                    pt_grid, 1.0 + p_grid, linestyle=ls, color=col, lw=1.8, label=lbl
+                        G[:, ip] = 2.0 * x_grid * x_grid - 1.0
+                sf_grid = 1.0 + G @ theta
+                var_grid = np.einsum("ij,jk,ik->i", G, cov_theta, G)
+                err_grid = np.sqrt(np.maximum(var_grid, 0.0))
+                ax.fill_between(
+                    pt_grid,
+                    sf_grid - err_grid,
+                    sf_grid + err_grid,
+                    color=col,
+                    alpha=band_alpha,
+                    linewidth=0,
                 )
-                ax.errorbar(
+                ax.plot(pt_grid, sf_grid, linestyle=ls, color=col, lw=1.8, label=lbl)
+                ax.plot(
                     xs,
                     ys,
-                    yerr=yerr,
-                    fmt=mk,
+                    linestyle="None",
+                    marker=mk,
                     color=col,
                     mfc=mfc,
-                    markersize=5.0,
-                    elinewidth=1.0,
-                    capsize=2.0,
-                    alpha=0.85,
+                    markersize=4.5,
+                    alpha=0.9,
                 )
             else:
-                ax.errorbar(
+                ax.fill_between(
+                    xs,
+                    ys - yerr,
+                    ys + yerr,
+                    color=col,
+                    alpha=band_alpha,
+                    linewidth=0,
+                )
+                ax.plot(
                     xs,
                     ys,
-                    yerr=yerr,
-                    fmt=f"{mk}{ls}",
+                    linestyle=ls,
+                    marker=mk,
                     color=col,
                     mfc=mfc,
-                    markersize=5.0,
+                    markersize=4.5,
                     lw=1.7,
-                    elinewidth=1.0,
-                    capsize=2.0,
                     label=lbl,
                 )
 
