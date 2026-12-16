@@ -285,6 +285,125 @@ def plot_eff_and_sf_1d(
     plt.close(fig2)
 
 
+def plot_sf_vs_pt_by_eta(summary, outdir, args, suffix=""):
+    """Plot fitted SF_iso and SF_antiiso vs pT with one curve per signed eta bin."""
+    eta_groups = {}
+    for row in summary["cells"]:
+        ax_eta = "eta" if "eta" in row["bounds"] else "abseta"
+        lo, hi = row["bounds"][ax_eta]
+        eta_groups.setdefault((round(lo, 4), round(hi, 4)), []).append(row)
+
+    eta_bins = sorted(eta_groups.keys())
+    # Group by |eta| interval so +eta (solid) and -eta (dashed) share one color
+    abseta_keys = sorted(
+        set(
+            (round(min(abs(lo), abs(hi)), 4), round(max(abs(lo), abs(hi)), 4))
+            for lo, hi in eta_bins
+        )
+    )
+    palette = ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b"]
+    color_map = {k: palette[i % len(palette)] for i, k in enumerate(abseta_keys)}
+
+    # Evaluate smooth Chebyshev curves for SF_iso when mode == cheb_linear
+    param_names = summary.get("param_names", [])
+    theta = np.asarray(summary.get("theta", []), dtype=float)
+    pt_edges_all = sorted(set(e for r in summary["cells"] for e in r["bounds"]["pt"]))
+    pt_lo, pt_hi = pt_edges_all[0], pt_edges_all[-1]
+    pt_grid = np.linspace(pt_lo, pt_hi, 200)
+    x_grid = 2.0 * (pt_grid - pt_lo) / (pt_hi - pt_lo) - 1.0
+    use_smooth = (
+        summary.get("mode") == "cheb_linear"
+        and summary.get("etaMode") == "decorr"
+        and len(theta) == len(param_names)
+    )
+
+    for quantity, ylabel, ylim, fname in [
+        (
+            "sf_pass",
+            r"$\mathrm{SF}_{\mathrm{iso}} = \varepsilon_{\mathrm{Data}} / \varepsilon_{\mathrm{MC}}$",
+            (0.81, 1.04),
+            f"upsilon_iso_sf_vs_pt_by_eta{suffix}",
+        ),
+        (
+            "sf_fail",
+            r"$\mathrm{SF}_{\mathrm{anti\text{-}iso}} = (1 - \varepsilon_{\mathrm{Data}}) / (1 - \varepsilon_{\mathrm{MC}})$",
+            (1.2, 4.3),
+            f"upsilon_antiiso_sf_vs_pt_by_eta{suffix}",
+        ),
+    ]:
+        fig, ax = plt.subplots(figsize=(9.0, 6.2))
+        ax.axhline(1.0, color="gray", linestyle=":", linewidth=1.1)
+
+        # Plot positive eta first (left column) then negative eta (right column) for clean 2-col legend
+        ordered_bins = [b for b in eta_bins if b[0] >= -1e-6] + sorted(
+            [b for b in eta_bins if b[0] < -1e-6], key=lambda b: abs(b[1])
+        )
+        for lo, hi in ordered_bins:
+            rows = sorted(eta_groups[(lo, hi)], key=lambda r: r["bounds"]["pt"][0])
+            ie = rows[0]["coord"][0]
+            absk = (round(min(abs(lo), abs(hi)), 4), round(max(abs(lo), abs(hi)), 4))
+            col = color_map[absk]
+            is_pos = lo >= -1e-6
+            ls = "-" if is_pos else "--"
+            mk = "o" if is_pos else "s"
+            mfc = col if is_pos else "white"
+            lbl = rf"$\eta \in [{lo:+.1f},\,{hi:+.1f})$"
+
+            xs = np.array([r["centers"]["pt"] for r in rows], dtype=float)
+            ys = np.array([r[quantity] for r in rows], dtype=float)
+            yerr = np.array([r[f"{quantity}_err"] for r in rows], dtype=float)
+
+            if quantity == "sf_pass" and use_smooth:
+                p_grid = np.zeros_like(pt_grid)
+                for pname, tval in zip(param_names, theta):
+                    if pname == f"effIso_eta{ie}_c0":
+                        p_grid += tval
+                    elif pname == f"effIso_eta{ie}_pt1":
+                        p_grid += tval * x_grid
+                    elif pname == f"effIso_eta{ie}_pt2":
+                        p_grid += tval * (2.0 * x_grid * x_grid - 1.0)
+                ax.plot(
+                    pt_grid, 1.0 + p_grid, linestyle=ls, color=col, lw=1.8, label=lbl
+                )
+                ax.errorbar(
+                    xs,
+                    ys,
+                    yerr=yerr,
+                    fmt=mk,
+                    color=col,
+                    mfc=mfc,
+                    markersize=5.0,
+                    elinewidth=1.0,
+                    capsize=2.0,
+                    alpha=0.85,
+                )
+            else:
+                ax.errorbar(
+                    xs,
+                    ys,
+                    yerr=yerr,
+                    fmt=f"{mk}{ls}",
+                    color=col,
+                    mfc=mfc,
+                    markersize=5.0,
+                    lw=1.7,
+                    elinewidth=1.0,
+                    capsize=2.0,
+                    label=lbl,
+                )
+
+        ax.set_xlabel(r"$p_{\mathrm{T}}^{\mu}$ (GeV)")
+        ax.set_ylabel(ylabel)
+        ax.set_xlim(pt_lo - 0.5, pt_hi + 0.5)
+        ax.set_ylim(*ylim)
+        leg_loc = "upper right" if quantity == "sf_pass" else "upper left"
+        ax.legend(loc=leg_loc, ncol=2, frameon=False, fontsize=9.5, columnspacing=1.2)
+        hep.cms.label("Preliminary", data=True, lumi=16.8, com=13, ax=ax, fontsize=14)
+        plot_tools.save_pdf_and_png(outdir, fname, fig=fig)
+        output_tools.write_logfile(outdir, fname, args=args)
+        plt.close(fig)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -342,6 +461,13 @@ def main():
             extra_curves=extra if extra else None,
         )
         print(f"Plotted {ax_name} summary figures -> {args.outdir}")
+
+    if cheb_lin_3d is not None and any(
+        "pt" in r["bounds"] and ("eta" in r["bounds"] or "abseta" in r["bounds"])
+        for r in cheb_lin_3d.get("cells", [])
+    ):
+        plot_sf_vs_pt_by_eta(cheb_lin_3d, args.outdir, args)
+        print(f"Plotted SF vs pT by eta figures -> {args.outdir}")
 
 
 if __name__ == "__main__":
