@@ -48,6 +48,7 @@ from wremnants.production.histmaker_tools import (
     scale_to_data,
     write_analysis_output,
 )
+from wremnants.production.low_mass_dimuon import LowMassDimuonTemplates
 
 parser.add_argument(
     "--noGenMatchMC",
@@ -742,9 +743,10 @@ vertex_helper = vertex.make_vertex_helper(era=era)
 calib_filepaths = common.calib_filepaths
 closure_filepaths = common.closure_filepaths
 
+# Resolution and closure use the spline response for every analytic scale model.
 diff_weights_helper = (
     muon_calibration.make_response_weight_helper(args)
-    if (args.muonScaleVariation == "smearingWeightsSplines" or args.validationHists)
+    if args.muonScaleVariation != "onnxReweight" or args.validationHists
     else None
 )
 
@@ -2552,6 +2554,9 @@ def build_graph(df, dataset):
             )
         )
 
+    if args.invertLowMassDimuonVeto:
+        df = LowMassDimuonTemplates(df, results, axis_fakes_pt, axes_abcd)
+
     if args.poiAsNoi:
         if (
             args.theoryAgnostic
@@ -3374,20 +3379,32 @@ if args.sequentialEventLoops:
 else:
     dataset_sets = [datasets]
 
+template_names = (
+    ["nominal", "lowMassDimuon"] if args.invertLowMassDimuonVeto else ["nominal"]
+)
 for loop_datasets in dataset_sets:
     resultdict = narf.build_and_run(loop_datasets, build_graph)
     systematics.normalize_ps_weight_hists(resultdict)
     if folded_response_helpers is not None:
         muon_calibration.convert_folded_response_hists(
-            resultdict, folded_response_helpers
+            resultdict, folded_response_helpers, base_names=template_names
         )
-    if not args.onlyMainHistograms and args.muonScaleVariation == "smearingWeightsGaus":
-        logger.debug("Apply smearingWeights")
-        muon_calibration.transport_smearing_weights_to_reco(
-            resultdict, smearing_weights_procs, nonClosureScheme=args.nonClosureScheme
-        )
-    if args.validationHists:
-        muon_validation.muon_scale_variation_from_manual_shift(resultdict)
+    for base_name in template_names:
+        if (
+            not args.onlyMainHistograms
+            and args.muonScaleVariation == "smearingWeightsGaus"
+        ):
+            logger.debug("Apply smearingWeights")
+            muon_calibration.transport_smearing_weights_to_reco(
+                resultdict,
+                smearing_weights_procs,
+                nonClosureScheme=args.nonClosureScheme,
+                base_name=base_name,
+            )
+        if args.validationHists:
+            muon_validation.muon_scale_variation_from_manual_shift(
+                resultdict, base_name=base_name
+            )
 
     if not args.noScaleToData and not args.sequentialEventLoops:
         scale_to_data(resultdict)

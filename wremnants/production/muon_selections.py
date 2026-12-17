@@ -190,6 +190,15 @@ def apply_low_mass_dimuon_veto(df, invert=False, same_sign=False):
         df = df.Define("lowMassDimuon_mll", "lowMassDimuon_pair.mll")
         df = df.Define("lowMassDimuon_dR", "lowMassDimuon_pair.dR")
         df = df.Define("lowMassDimuon_compPt", "lowMassDimuon_pair.compPt")
+        # The control plots use the highest-pT companion. The fit templates
+        # use the lowest-mass pair and reuse its index for tag shifts.
+        df = df.Define(
+            "lowMassDimuonPair",
+            "wrem::lowestMassDimuonPair(goodMuons_pt0, goodMuons_eta0, goodMuons_phi0, "
+            "goodMuons_charge0, ROOT::VecOps::ArgMax(goodMuons), Muon_pt, Muon_eta, "
+            f"Muon_phi, Muon_mass, Muon_charge, Muon_looseId, Muon_dz, {ss_flag})",
+        )
+        df = df.Define("lowMassDimuonMass", "lowMassDimuonPair.first")
         return df
     return df.Filter("!hasLowMassDimuon", "lowMassDimuonVeto")
 
