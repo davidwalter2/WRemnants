@@ -247,6 +247,14 @@ parser.add_argument(
     help="Set this label for the x axis (Latex format supported), otherwise it is inferred from the plotted axis.",
     default=None,
 )
+parser.add_argument(
+    "--customYlabel",
+    help="Set the y-axis label, e.g. when plotting a precomputed efficiency.",
+)
+parser.add_argument(
+    "--binLabels", nargs="+", metavar="LABEL",
+    help="Label the centers of the visible regular bins on the x axis.",
+)
 
 subparsers = parser.add_subparsers(dest="variation")
 variation = subparsers.add_parser(
@@ -332,6 +340,14 @@ groups = Datagroups(
     filterGroups=args.procFilters,
     excludeGroups=args.excludeProcs,
 )
+
+# Dilepton fit groups omit multijet simulation. Include its framework group
+# when requested for a control plot, using the same exclusion option as for W.
+if (groups.mode in ("z_dilepton", "z_wlike") and "QCD" not in args.excludeProcs
+        and (args.procFilters is None or "QCD" in args.procFilters)):
+    multijet = groups.get_members_from_results(startswith="QCD")
+    if multijet:
+        groups.addGroup("QCD", members=multijet)
 
 if not args.fineGroups:
     if groups.mode in styles.process_supergroups:
@@ -675,7 +691,7 @@ for h in args.hists:
         action=action,
         unstacked=unstack,
         xlabel=xlabel,
-        ylabel=ylabel,
+        ylabel=args.customYlabel if args.customYlabel is not None else ylabel,
         rrange=args.rrange,
         binwnorm=binwnorm,
         lumi=groups.lumi,
@@ -713,6 +729,15 @@ for h in args.hists:
         subplotsizes=args.subplotSizes,
         x_vertLines_edges=args.vertLineEdges,
     )
+    if args.binLabels:
+        reference = action(histInfo[prednames[0]].hists[args.baseName])
+        xmin, xmax = fig.axes[-1].get_xlim()
+        centers = [x for x in reference.axes[0].centers if xmin <= x <= xmax]
+        if len(centers) != len(args.binLabels):
+            raise ValueError(f"Expected {len(centers)} labels for the visible regular bins")
+        for panel in fig.axes[:-1]:
+            panel.set_xticks(centers, labels=[""] * len(centers))
+        fig.axes[-1].set_xticks(centers, labels=args.binLabels)
 
     to_join = [f"{h.replace('-','_')}"]
     if "varName" in args and args.varName:

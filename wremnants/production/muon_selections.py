@@ -167,6 +167,19 @@ def select_good_muons(
     return df
 
 
+def apply_low_mass_dimuon_veto(df, invert=False):
+    """Test the single selected analysis muon against all other standard KF muons."""
+    df = df.Define(
+        "hasLowMassDimuon",
+        "wrem::hasLowMassDimuon(goodMuons_pt0, goodMuons_eta0, goodMuons_phi0, "
+        "goodMuons_charge0, ROOT::VecOps::ArgMax(goodMuons), Muon_pt, Muon_eta, "
+        "Muon_phi, Muon_mass, Muon_charge, Muon_looseId, Muon_dz)",
+    )
+    if invert:
+        return df.Filter("hasLowMassDimuon", "invertedLowMassDimuonVeto")
+    return df.Filter("!hasLowMassDimuon", "lowMassDimuonVeto")
+
+
 def define_two_muons(
     df,
     name_first="firstMuons",
@@ -174,6 +187,7 @@ def define_two_muons(
     dilepton=False,
     muons="vetoMuons",
     same_sign_charge=None,
+    selection_second=None,
 ):
     if same_sign_charge is not None:
         # Same-sign control region: both muons carry charge `same_sign_charge`.
@@ -184,14 +198,31 @@ def define_two_muons(
         # downstream depends on the ordering: the tag/probe assignment keys off
         # the _tag0 flags and the event parity, not the charge.
         q = int(same_sign_charge)
-        logger.debug(
-            f"Using same-sign selection, both muon collections have charge {q:+d}"
-        )
-        df = df.DefinePerSample(f"{name_first}_charge0", f"{q}")
-        df = df.DefinePerSample(f"{name_second}_charge0", f"{q}")
-        df = df.Define(
-            f"{name_first}_ssPool", f"{muons} && Muon_correctedCharge == {q}"
-        )
+        if q == 0:
+            logger.debug(
+                "Using same-sign selection for both ++ and -- muon pairs"
+            )
+            df = df.Define(
+                f"{name_first}_ssCharge",
+                f"Sum({muons} && Muon_correctedCharge == 1) >= 2 ? 1 "
+                f": (Sum({muons} && Muon_correctedCharge == -1) >= 2 ? -1 : 0)",
+            )
+            df = df.Define(f"{name_first}_charge0", f"{name_first}_ssCharge")
+            df = df.Define(f"{name_second}_charge0", f"{name_first}_ssCharge")
+            df = df.Define(
+                f"{name_first}_ssPool",
+                f"{muons} && {name_first}_ssCharge != 0 "
+                f"&& Muon_correctedCharge == {name_first}_ssCharge",
+            )
+        else:
+            logger.debug(
+                f"Using same-sign selection, both muon collections have charge {q:+d}"
+            )
+            df = df.DefinePerSample(f"{name_first}_charge0", f"{q}")
+            df = df.DefinePerSample(f"{name_second}_charge0", f"{q}")
+            df = df.Define(
+                f"{name_first}_ssPool", f"{muons} && Muon_correctedCharge == {q}"
+            )
         df = df.Define(
             name_first, f"wrem::nth_by_pt({name_first}_ssPool, Muon_correctedPt, 0)"
         )
@@ -227,7 +258,7 @@ def define_two_muons(
         name_first, f"{muons} && Muon_correctedCharge == {name_first}_charge0"
     )
     df = df.Define(
-        name_second, f"{muons} && Muon_correctedCharge == {name_second}_charge0"
+        name_second, f"{selection_second or muons} && Muon_correctedCharge == {name_second}_charge0"
     )
 
     df = muon_calibration.define_corrected_reco_muon_kinematics(
@@ -237,6 +268,13 @@ def define_two_muons(
         df, name_second, ["pt", "eta", "phi"]
     )
     return df
+
+
+def define_trigger_muons(df, name_first="trigMuons", name_second="nonTrigMuons",
+                         dilepton=False, selection_second="goodMuons"):
+    """Build the trigger-role collections used by the existing analysis studies."""
+    return define_two_muons(df, name_first, name_second, dilepton, muons="goodMuons",
+                            selection_second=selection_second)
 
 
 def define_muon_uT_variable(

@@ -58,6 +58,21 @@ parser.add_argument(
     help="Save yields vs eta-pt-ut-passMT-passIso-passTrigger to derive 3D efficiencies for MC isolation and trigger (can run also with --onlyMainHistograms)",
 )
 parser.add_argument(
+    "--lowMassMuonRecoStudy",
+    action="store_true",
+    help="Store selected low-mass DY muon reconstruction diagnostics in all six ABCD regions",
+)
+parser.add_argument(
+    "--lowMassMuonRecoSnapshot",
+    default="",
+    help="Optional selected-event ROOT snapshot for the low-mass muon reconstruction study",
+)
+parser.add_argument(
+    "--lowMassMuonRecoSnapshotFilter",
+    default="",
+    help="Optional event filter applied only to the reconstruction-study snapshot",
+)
+parser.add_argument(
     "--stitchingHists",
     action="store_true",
     help="For Z samples, store the boson mass (preFSR and LHE) of the selected events vs. the "
@@ -135,6 +150,17 @@ parser.add_argument(
     "--selectVetoEventsMC",
     action="store_true",
     help="Select events which fail the veto, by enforcing at least two prompt postFSR muons in acceptance",
+)
+low_mass_dimuon = parser.add_mutually_exclusive_group()
+low_mass_dimuon.add_argument(
+    "--noLowMassDimuonVeto",
+    action="store_true",
+    help="Disable the default veto on low-mass opposite-sign dimuon pairs",
+)
+low_mass_dimuon.add_argument(
+    "--invertLowMassDimuonVeto",
+    action="store_true",
+    help="Select only events with a companion that satisfies the low mass dimuon veto",
 )
 parser.add_argument(
     "--noTrigger",
@@ -1341,6 +1367,9 @@ def build_graph(df, dataset):
     # the corrected RECO muon kinematics, which is intended to be used as the nominal
     df = muon_calibration.define_corrected_reco_muon_kinematics(df)
 
+    if not args.noLowMassDimuonVeto:
+        df = muon_selections.apply_low_mass_dimuon_veto(df, invert=args.invertLowMassDimuonVeto)
+
     df = muon_selections.select_standalone_muons(
         df, dataset, args.trackerMuons, "goodMuons"
     )
@@ -1714,6 +1743,13 @@ def build_graph(df, dataset):
             )
             weight_expr += "*weight_pixel_multiplicity"
 
+        # Prompt-muon flag (NanoAOD Muon_genPartFlav: 1 = prompt, 15 = from
+        # prompt tau) so nonprompt muons do not receive in-situ prompt SFs.
+        df = df.Define(
+            "goodMuons_isPrompt0",
+            "(Muon_genPartFlav[goodMuons][0] == 1) || (Muon_genPartFlav[goodMuons][0] == 15)",
+        )
+
         # Iterative in-situ SF (iteration >= 1): fold the post-fit central reweight
         # W(theta_central) into the experimental weight here -- like the reco/tracking
         # SF above -- so it is part of nominal_weight BEFORE
@@ -1735,6 +1771,7 @@ def build_graph(df, dataset):
                     "goodMuons_eta0",
                     "goodMuons_charge0",
                     "goodMuons_tnpUT0",
+                    "goodMuons_isPrompt0",
                     "insituW_cat",
                 ],
             )
@@ -2578,6 +2615,10 @@ def build_graph(df, dataset):
             )
         nominal = df.HistoBoost("nominal", axes, [*cols, "nominal_weight"])
         results.append(nominal)
+        if args.lowMassMuonRecoStudy and dataset.name.startswith("Zmumu2to10_"):
+            from scripts.studies.lowmass_dy_fits import reco_diagnostics
+
+            reco_diagnostics.book_reco_diagnostics(df, results, args)
         results.append(
             df.HistoBoost(
                 "nominal_weight",
@@ -2661,12 +2702,16 @@ def build_graph(df, dataset):
         if isTop:
             # the size of the top pt reweighting itself is taken as its uncertainty
             df = df.Define("nominal_weight_noTopPt", "nominal_weight/topPtWeight")
+            df = top_corrections.define_top_theory_weights(df, dataset.name)
             systematics.add_syst_hist(
                 results,
                 df,
                 "nominal_topPtNNLO",
                 axes,
                 [*cols, "nominal_weight_noTopPt"],
+            )
+            top_corrections.add_top_theory_hists(
+                results, df, axes, cols, base_name="nominal"
             )
 
         if (

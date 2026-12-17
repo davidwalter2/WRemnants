@@ -1,4 +1,6 @@
+import json
 import os
+from pathlib import Path
 
 from wremnants.utilities import binning, common, parsing, samples, theory_utils
 
@@ -38,12 +40,25 @@ from wremnants.production.histmaker_tools import (
     scale_to_data,
     write_analysis_output,
 )
+from wremnants.upsilon_reweighting import (
+    DEFAULT_PAYLOAD as UPSILON_PAYLOAD,
+    STATES as UNFOLDED_UPSILON_SAMPLES,
+    define_upsilon_weight,
+    load_upsilon_payload,
+)
 from wums import logging
 
 parser.add_argument(
     "--csVarsHist", action="store_true", help="Add CS variables to dilepton hist"
 )
 parser.add_argument("--axes", type=str, nargs="*", default=["mll", "ptll"], help="")
+parser.add_argument("--zCompanionVeto", action="store_true",
+                    help="Measure the 12 GeV KF companion veto by charge in 60-120 GeV Z events")
+parser.add_argument("--zCompanionDz", action="store_true",
+                    help="Scan a same-reference Muon_dz difference cut in the Z companion veto")
+parser.add_argument("--zCompanionMaxDz", type=float, metavar="CM",
+                    help="Maximum track |dz(tag) − dz(companion)| for the fixed companion veto [cm]")
+parser.add_argument("--singleMuonUpsilonSkim", help="Frozen sample manifest for the single-muon Upsilon unfolding")
 parser.add_argument(
     "--finePtBinning", action="store_true", help="Use fine binning for ptll"
 )
@@ -61,13 +76,26 @@ parser.add_argument(
     "--dileptonSameSign",
     type=str,
     default=None,
-    choices=["plus", "minus"],
+    choices=["plus", "minus", "both"],
     help="Build the dilepton pair, and hence the in-situ fail categories, from "
-    "SAME-sign muons of the given charge instead of opposite-sign. A control "
-    "region for the nonprompt background: prompt Z->mumu is opposite-sign, so "
-    "the same-sign yield is almost pure fakes and tests how well they are "
-    "modelled. ++ and -- are separate runs on purpose, since the fake "
-    "composition differs by charge.",
+    "SAME-sign muons ('plus' for ++, 'minus' for --, or 'both' for combined "
+    "++/-- control regions).",
+)
+parser.add_argument(
+    "--insituPromptOnlyFails",
+    action="store_true",
+    help="In in-situ efficiency mode, keep only prompt MC pairs "
+    "(tagMuons_isPrompt0 && probeMuons_isPrompt0; genPartFlav in {1, 15}, "
+    "counting unmatched 0 as nonprompt) in failIso, failHLT, and failID, and "
+    "extract nonprompt Top for failIso/failHLT into a separate 'NonpromptTop' "
+    "output entry (KeepTop 1q for failIso/failHLT, Unified 1q for failID).",
+)
+parser.add_argument(
+    "--splitPromptNonprompt",
+    action="store_true",
+    help="For MC in in-situ efficiency mode, additionally book {channel}_prompt "
+    "(both tag and probe prompt, genPartFlav in {1, 15}) and {channel}_nonprompt "
+    "(at least one nonprompt muon) histograms for every category.",
 )
 parser.add_argument(
     "--muonIsolation",
@@ -202,6 +230,69 @@ parser.add_argument(
     choices=["cvhideal", "cvh"],
     help="CVH refit branch used to define pass/fail in MC ('cvh' is always used in data). The default matches the refit actually applied to MC in the analysis (ideal geometry)",
 )
+parser.add_argument(
+    "--mll",
+    type=float,
+    nargs=2,
+    default=None,
+    help="Dilepton mass window (default: the Z window), filled in regular bins of --mllBinWidth",
+)
+parser.add_argument(
+    "--mllBinWidth",
+    type=float,
+    default=0.02,
+    help="Width of the mll bins (GeV) with --mll",
+)
+parser.add_argument(
+    "--mllRegions",
+    type=float,
+    nargs="*",
+    default=[],
+    help="""Edges of mll regions (e.g. around the quarkonia and the continuum between them): book in
+    addition the histogram 'nominal_mllRegions' of these regions x ptll x yll x cosThetaStarll""",
+)
+parser.add_argument(
+    "--upsilonUnfolded",
+    nargs="?",
+    const=str(UPSILON_PAYLOAD),
+    metavar="JSON",
+    help="Reweight the three 2016 post-VFP single-muon-filtered Upsilon samples "
+    "to the measured pre-FSR helicity cross sections. An optional JSON selects "
+    "a payload in place of the bundled measurement.",
+)
+parser.add_argument(
+    "--mllRegionsCorrectionControl",
+    action="store_true",
+    help="Fill nominal_mllRegions_original before Upsilon or DY reweighting. Also "
+    "record Upsilon generator-bin contributions and helicity derivatives in the "
+    "three projected distributions.",
+)
+parser.add_argument(
+    "--muonEfficiencyHists",
+    action="store_true",
+    help="""MC efficiencies of the muon in the triggering-muon slot, to compare processes: book
+    'muonEff_trigMuon' in the binning of the 3D tag-and-probe measurement (eta, pt, charge, uT, with uT
+    the muon pt projected on the reconstructed dimuon pt) x passID x passTrigger x passIso x a coarse
+    mll axis. The selection then requires neither the HLT, nor the trigger matching, nor the medium ID
+    of that muon (use with --muonIsolation 0 0 --noScaleFactors)""",
+)
+parser.add_argument(
+    "--nonTrigMuonPt",
+    type=float,
+    default=None,
+    help="""Lower pt threshold of the non-triggering muon (W-like selection only), e.g. for
+    low-mass dimuons; the triggering muon keeps the --pt selection. The veto then counts the
+    muons above this threshold, and the non-triggering muon has no standalone-muon requirement.
+    Only the triggering muon gets efficiency scale factors (there are none for low-pt muons),
+    so this requires --onlyMainHistograms""",
+)
+parser.add_argument(
+    "--nonTrigMuonId",
+    type=str,
+    default="medium",
+    choices=["medium", "loose"],
+    help="Muon ID of the non-triggering muon with --nonTrigMuonPt (loose: Muon_looseId, also tracker-only muons)",
+)
 parser = parsing.set_parser_default(
     parser, "aggregateGroups", ["Diboson", "Top", "Wtaunu", "Wmunu"]
 )
@@ -210,6 +301,27 @@ parser = parsing.set_parser_default(
     parser, "pt", binning.get_default_ptbins(analysis_label)
 )
 args = parser.parse_args()
+if args.zCompanionMaxDz is not None:
+    if not args.zCompanionVeto or args.zCompanionDz:
+        parser.error("--zCompanionMaxDz requires --zCompanionVeto in fixed-cut mode")
+    if not math.isfinite(args.zCompanionMaxDz) or args.zCompanionMaxDz <= 0:
+        parser.error("--zCompanionMaxDz requires a finite, positive threshold in cm")
+if args.zCompanionDz:
+    args.zCompanionVeto = True
+    args.noRecoil = True
+if args.zCompanionVeto:
+    if args.zCompanionDz:
+        from wremnants.production.z_companion_veto import book_z_companion_dz as book_z_companion
+    else:
+        from functools import partial
+        from wremnants.production.z_companion_veto import book_z_companion as book_fixed_companion
+        book_z_companion = partial(book_fixed_companion, max_dz=args.zCompanionMaxDz)
+
+    args.useDileptonTriggerSelection = True
+    args.muonIsolation = [0, 0]  # apply isolation to the tested charge at booking time
+    args.mll = [60., 120.]
+    args.onlyMainHistograms = True
+    args.noAuxiliaryHistograms = True
 
 logger = logging.setup_logger(__file__, args.verbose, args.noColorLogger)
 
@@ -227,12 +339,13 @@ if insituMode and not args.useDileptonTriggerSelection:
     logger.info("In-situ efficiency mode: forcing the dilepton trigger selection")
 useDileptonTriggerSelection = args.useDileptonTriggerSelection or insituMode
 
-# None -> opposite sign (the default); +-1 -> same-sign control region
-sameSignCharge = {None: None, "plus": 1, "minus": -1}[args.dileptonSameSign]
+# None -> opposite sign (the default); +-1 -> ++/--, 0 -> combined ++/--
+sameSignCharge = {None: None, "plus": 1, "minus": -1, "both": 0}[args.dileptonSameSign]
 if sameSignCharge is not None:
+    q_desc = "++/--" if sameSignCharge == 0 else f"{sameSignCharge:+d}"
     logger.warning(
-        f"SAME-SIGN control region: both muons required to have charge "
-        f"{sameSignCharge:+d}. This is not the signal selection."
+        f"SAME-SIGN control region: both muons required to have same charge "
+        f"({q_desc}). This is not the signal selection."
     )
 
 if not insituMode:
@@ -240,6 +353,7 @@ if not insituMode:
         ("--insituSFFile", args.insituSFFile),
         ("--utQuantileFile", args.utQuantileFile),
         ("--makeUTQuantileHists", args.makeUTQuantileHists),
+        ("--insituPromptOnlyFails", args.insituPromptOnlyFails),
     ):
         if val:
             raise ValueError(
@@ -286,6 +400,22 @@ if args.cvhEfficiencyHists and (args.pt[1] > 25.0 or args.pt[2] < 65.0):
         "of the CVH efficiency histograms (25, 65), use e.g. '--pt 40 25 65' to fill it"
     )
 
+relaxedNonTrigMuon = args.nonTrigMuonPt is not None
+if args.muonEfficiencyHists and useDileptonTriggerSelection:
+    raise ValueError("--muonEfficiencyHists is only implemented for the W-like selection")
+if relaxedNonTrigMuon:
+    if useDileptonTriggerSelection:
+        raise ValueError("--nonTrigMuonPt is only implemented for the W-like selection")
+    if not args.onlyMainHistograms:
+        raise ValueError(
+            "--nonTrigMuonPt needs --onlyMainHistograms: the efficiency systematics assume "
+            "scale factors for both muons"
+        )
+    if args.binnedScaleFactors:
+        raise ValueError("--nonTrigMuonPt is not implemented with --binnedScaleFactors")
+elif args.nonTrigMuonId != "medium":
+    raise ValueError("--nonTrigMuonId needs --nonTrigMuonPt")
+
 thisAnalysis = (
     ROOT.wrem.AnalysisType.Dilepton
     if useDileptonTriggerSelection
@@ -295,20 +425,37 @@ thisAnalysis = (
 isoBranch = muon_selections.getIsoBranch(args.isolationDefinition)
 era = args.era
 
-datasets = getDatasets(
-    maxFiles=args.maxFiles,
-    filt=args.filterProcs,
-    excl=args.excludeProcs,
-    aux=args.auxiliaryProcs,
-    nanoVersion=args.nanoVersion,
-    base_path=args.dataPath,
-    extended="msht20an3lo" not in args.pdfs,
-    oneMCfileEveryN=args.oneMCfileEveryN,
-    era=era,
-)
+if args.singleMuonUpsilonSkim:
+    if args.upsilonUnfolded or not args.noScaleToData or not relaxedNonTrigMuon:
+        raise ValueError("Upsilon skims require the native single-muon selection and raw sample normalizations")
+    from wremnants.production.datasets.datasetDict_2016PostVFP import dataDict
+    from wremnants.upsilon_singlemu_unfolding import book_truth
+
+    skim_job = json.loads(Path(args.singleMuonUpsilonSkim).read_text())
+    skim_sample = skim_job["sample"]
+    skim_info = dataDict[skim_sample]
+    options = dict(group=skim_info["group"])
+    if skim_info["group"] == "Data":
+        options.update(is_data=True, lumi_csv=skim_info["lumicsv"], lumi_json=skim_info["lumijson"])
+    else:
+        options["xsec"] = skim_info["xsec"]
+    datasets = [narf.Dataset(name=skim_sample, filepaths=skim_job["filepaths"], **options)]
+    skim_handles = []
+else:
+    datasets = getDatasets(
+        maxFiles=args.maxFiles,
+        filt=args.filterProcs,
+        excl=args.excludeProcs,
+        aux=args.auxiliaryProcs,
+        nanoVersion=args.nanoVersion,
+        base_path=args.dataPath,
+        extended="msht20an3lo" not in args.pdfs,
+        oneMCfileEveryN=args.oneMCfileEveryN,
+        era=era,
+    )
 
 # dilepton invariant mass cuts
-mass_min, mass_max = binning.get_default_mz_window()
+mass_min, mass_max = binning.get_default_mz_window() if args.mll is None else args.mll
 
 ewMassBins = binning.make_bw_binning(mass=91.1535, width=2.4932, initialStep=0.010)
 
@@ -362,6 +509,13 @@ all_axes = {
             110,
             120,
         ],
+        name="mll",
+    )
+    if args.mll is None
+    else hist.axis.Regular(
+        int(round((mass_max - mass_min) / args.mllBinWidth)),
+        mass_min,
+        mass_max,
         name="mll",
     ),
     "yll": axis_yll,
@@ -719,6 +873,231 @@ else:
         )
     )
 
+if args.mllRegions:
+    mll_regions_axes = [
+        hist.axis.Variable(args.mllRegions, name="mll"),
+        hist.axis.Variable(
+            [20, 25, 30, 35, 40, 45, 50, 55, 60, 70, 80, 100, 150], name="ptll"
+        ),
+        hist.axis.Regular(24, -2.4, 2.4, name="yll"),
+        hist.axis.Regular(
+            20, -1.0, 1.0, name="cosThetaStarll", underflow=False, overflow=False
+        ),
+    ]
+    mll_regions_cols = [a.name for a in mll_regions_axes]
+
+if args.muonEfficiencyHists:
+    # binning of the 3D tag-and-probe scale factors (iso3DSFVQT*.root, trigger*3DSFVQT*.root)
+    muon_eff_axes = [
+        hist.axis.Regular(48, -2.4, 2.4, name="eta"),
+        hist.axis.Variable(
+            [24, 26, 28, 30, 32, 34, 36, 38, 40, 42, 44, 47, 50, 55, 60, 65], name="pt"
+        ),
+        binning.axis_charge,
+        hist.axis.Variable(
+            [-30, -15, -10, -5, 0, 5, 10, 15, 30, 40, 50, 60, 70, 80, 90, 100],
+            name="ut",
+        ),
+        hist.axis.Boolean(name="passID"),
+        hist.axis.Boolean(name="passTrigger"),
+        hist.axis.Boolean(name="passIso"),
+        hist.axis.Variable(
+            [2, 2.95, 3.25, 3.55, 3.8, 9.2, 10.5, 50, 60, 120], name="mll"
+        ),
+    ]
+    # the same efficiencies vs the distance to the second muon and the hadronic activity around the
+    # muon (passing ID only, no charge, coarser eta)
+    muon_eff_activity_axes = [
+        hist.axis.Regular(12, -2.4, 2.4, name="eta", underflow=False, overflow=False),
+        hist.axis.Variable(
+            [24, 26, 28, 30, 32, 34, 36, 38, 40, 42, 44, 47, 50, 55, 60, 65],
+            name="pt",
+            underflow=False,
+            overflow=False,
+        ),
+        hist.axis.Variable(
+            [-30, -15, -10, -5, 0, 5, 10, 15, 30, 40, 50, 60, 70, 80, 90, 100],
+            name="ut",
+        ),
+        hist.axis.Boolean(name="passTrigger"),
+        hist.axis.Boolean(name="passIso"),
+        hist.axis.Variable(
+            [2, 2.95, 3.25, 9.2, 10.5, 50, 60, 120],
+            name="mll",
+            underflow=False,
+            overflow=False,
+        ),
+        hist.axis.Variable(
+            [0, 0.1, 0.2, 0.3, 0.4, 0.6, 1.0], name="dRll", underflow=False
+        ),
+        hist.axis.Variable(
+            [0, 0.02, 0.05, 0.1, 0.2, 0.4, 0.8, 1.6], name="jetActivity"
+        ),
+    ]
+    muon_eff_activity_cols = [
+        "firstMuons_eta0",
+        "firstMuons_pt0",
+        "firstMuons_uTreco0",
+        "firstMuons_passTrigger0",
+        "firstMuons_passIso0",
+        "mll",
+        "dRll",
+        "firstMuons_jetActivity0",
+    ]
+    # candidates for a local variable that makes the efficiencies independent of the event topology
+    # (passing ID only, no charge, coarse eta-pt-uT): the hadronic activity in the jet of the muon,
+    # its distance to the muon, and the activity in other jets around the muon
+    muon_eff_local_axes = [
+        hist.axis.Regular(12, -2.4, 2.4, name="eta", underflow=False, overflow=False),
+        hist.axis.Variable(
+            [24, 30, 36, 42, 50, 65], name="pt", underflow=False, overflow=False
+        ),
+        hist.axis.Variable([-30, -15, 0, 15, 30, 50, 70, 100], name="ut"),
+        hist.axis.Boolean(name="passTrigger"),
+        hist.axis.Boolean(name="passIso"),
+        hist.axis.Variable(
+            [2, 2.95, 3.25, 9.2, 10.5, 50, 60, 120],
+            name="mll",
+            underflow=False,
+            overflow=False,
+        ),
+        # fine bins where the isolation efficiency falls steeply
+        hist.axis.Variable(
+            [0, 0.02, 0.05, 0.075, 0.1, 0.125, 0.15, 0.175, 0.2, 0.25, 0.3, 0.4, 0.6, 0.8, 1.6],
+            name="jetActivity",
+        ),
+        hist.axis.Variable([0, 0.1, 0.2, 0.3, 0.45], name="dRhad", underflow=False),
+        hist.axis.Variable(
+            [0, 0.1, 0.3, 0.6, 1.0, 2.0], name="outActivity", underflow=False
+        ),
+    ]
+    muon_eff_local_cols = [
+        "firstMuons_eta0",
+        "firstMuons_pt0",
+        "firstMuons_uTreco0",
+        "firstMuons_passTrigger0",
+        "firstMuons_passIso0",
+        "mll",
+        "firstMuons_jetActivityJEC0",
+        "firstMuons_dRhad0",
+        "firstMuons_outActivity0",
+    ]
+    # the same efficiencies vs the dimuon kinematics, with the mass in fine logarithmic bins, to test
+    # combinations of uT, pT(mumu), dR(mumu) and the mass (e.g. uT / m) as efficiency variables
+    _kin_axes_muon = [
+        hist.axis.Regular(12, -2.4, 2.4, name="eta", underflow=False, overflow=False),
+        hist.axis.Variable(
+            [24, 30, 36, 42, 50, 65], name="pt", underflow=False, overflow=False
+        ),
+        hist.axis.Regular(26, -30, 100, name="ut"),
+    ]
+    _kin_axes_pass = [
+        hist.axis.Boolean(name="passTrigger"),
+        hist.axis.Boolean(name="passIso"),
+        hist.axis.Variable(
+            [2.0 * 2.0 ** (i / 8.0) for i in range(49)],
+            name="mll",
+            underflow=False,
+            overflow=False,
+        ),
+    ]
+    _kin_cols = lambda *v: [
+        "firstMuons_eta0",
+        "firstMuons_pt0",
+        *v,
+        "firstMuons_passTrigger0",
+        "firstMuons_passIso0",
+        "mll",
+    ]
+    # coarse mass bins that separate the samples, for variables that do not involve the mass
+    _kin_axis_mll_coarse = hist.axis.Variable(
+        [2, 2.7, 3.5, 8.5, 10.5, 11.5, 50, 60, 128],
+        name="mll",
+        underflow=False,
+        overflow=False,
+    )
+    _kin_axis_ptll = hist.axis.Variable(
+        [0, 5, 10, 15, 20, 25, 30, 35, 40, 50, 60, 80, 100, 150],
+        name="ptll",
+        underflow=False,
+    )
+    # (name, axes, columns)
+    muon_eff_kin_hists = [
+        (
+            "muonEffKin_trigMuon",
+            [*_kin_axes_muon, _kin_axis_ptll, *_kin_axes_pass],
+            _kin_cols("firstMuons_uTreco0", "ptll"),
+        ),
+        (
+            "muonEffKinDR_trigMuon",
+            [
+                *_kin_axes_muon,
+                hist.axis.Variable(
+                    [0, 0.1, 0.2, 0.3, 0.4, 0.6, 1.0, 2.0, 3.0],
+                    name="dRll",
+                    underflow=False,
+                ),
+                *_kin_axes_pass,
+            ],
+            _kin_cols("firstMuons_uTreco0", "dRll"),
+        ),
+    ]
+    # split by the origin of the onium: 0 direct, 1 from a chi state, 2 from a higher 3S1 state
+    muon_eff_kin_hists.append(
+        (
+            "muonEffKinProd_trigMuon",
+            [
+                *_kin_axes_muon,
+                hist.axis.Integer(0, 3, name="prod", underflow=False, overflow=False),
+                *_kin_axes_pass,
+            ],
+            _kin_cols("firstMuons_uTreco0", "oniumProd"),
+        )
+    )
+    # recoil-based versions of uT: the boson from the hadronic recoil (MET + both muons) instead of
+    # the dimuon, projected on the muon ("utRec" = -u_parallel with respect to the muon)
+    for _met in ("DeepMETPVRobust", "RawMET"):
+        muon_eff_kin_hists.append(
+            (
+                f"muonEffKinRecoil{_met}_trigMuon",
+                [
+                    *_kin_axes_muon,
+                    hist.axis.Regular(26, -30, 100, name="utRec"),
+                    *_kin_axes_pass[:2],
+                    _kin_axis_mll_coarse,
+                ],
+                _kin_cols("firstMuons_uTreco0", f"firstMuons_uTrec{_met}0"),
+            )
+        )
+    # the recoil component along the dimuon direction, sign flipped ("uparB" = ptll for a perfectly
+    # measured recoil), against ptll
+    muon_eff_kin_hists.append(
+        (
+            "muonEffKinRecoilBoson_trigMuon",
+            [
+                *_kin_axes_muon[:2],
+                _kin_axis_ptll,
+                hist.axis.Variable(
+                    [-20, -10, 0, 5, 10, 15, 20, 25, 30, 35, 40, 50, 60, 80, 100, 150],
+                    name="uparB",
+                ),
+                *_kin_axes_pass[:2],
+                _kin_axis_mll_coarse,
+            ],
+            _kin_cols("ptll", "uparBosonDeepMETPVRobust"),
+        )
+    )
+    muon_eff_cols = [
+        "firstMuons_eta0",
+        "firstMuons_pt0",
+        "firstMuons_charge0",
+        "firstMuons_uTreco0",
+        "firstMuons_passID0",
+        "firstMuons_passTrigger0",
+        "firstMuons_passIso0",
+        "mll",
+    ]
+
 # extra axes which can be used to label tensor_axes
 if args.binnedScaleFactors:
     logger.info("Using binned scale factors and uncertainties")
@@ -732,7 +1111,7 @@ if args.binnedScaleFactors:
             filename=args.sfFile, era=era, max_pt=args.pt[2], is_w_like=True
         )
     )
-else:
+elif not args.singleMuonUpsilonSkim and (not args.zCompanionVeto or any(not d.is_data for d in datasets)):
     logger.info("Using smoothed scale factors and uncertainties")
     # in-situ mode floats ID/HLT/Iso in the fit, so the external SF keeps only
     # reco+tracking; T&P mode uses the full tag-and-probe steps (defaults)
@@ -747,10 +1126,25 @@ else:
             era=era,
             max_pt=args.pt[2],
             what_analysis=thisAnalysis,
+            nominal_only=args.zCompanionVeto,
             isoEfficiencySmoothing=args.isoEfficiencySmoothing,
             smooth3D=args.smooth3dsf,
             isoDefinition=args.isolationDefinition,
             **insitu_effSteps,
+        )
+    )
+if relaxedNonTrigMuon and (not args.singleMuonUpsilonSkim or not datasets[0].is_data):
+    # scale factors of the triggering muon only, as in the W analysis
+    muon_efficiency_helper_trigMuon, _, _ = (
+        muon_efficiencies_smooth.make_muon_efficiency_helpers_smooth(
+            filename=args.sfFile,
+            era=era,
+            max_pt=args.pt[2],
+            what_analysis=ROOT.wrem.AnalysisType.Wmass,
+            isoEfficiencySmoothing=args.isoEfficiencySmoothing,
+            smooth3D=args.smooth3dsf,
+            isoDefinition=args.isolationDefinition,
+            nominal_only=bool(args.singleMuonUpsilonSkim),
         )
     )
 logger.info(f"SF file: {args.sfFile}")
@@ -769,7 +1163,7 @@ logger.info(f"SF file: {args.sfFile}")
 )
 
 muon_efficiency_helper_syst_altBkg = {}
-for es in common.muonEfficiency_altBkgSyst_effSteps:
+for es in ([] if args.singleMuonUpsilonSkim or args.zCompanionVeto else common.muonEfficiency_altBkgSyst_effSteps):
     altSFfile = args.sfFile.replace(".root", "_altBkg.root")
     logger.info(f"Additional SF file for alternate syst with {es}: {altSFfile}")
     muon_efficiency_helper_syst_altBkg[es] = (
@@ -911,10 +1305,97 @@ if args.quarkMassCorr:
 
 # recoil calibration inputs and validation histograms (--recoilHists), as in the W-like
 recoilHelper = None
-if args.recoilHists and not args.noRecoil:
+if (args.recoilHists or args.zCompanionVeto) and not args.noRecoil:
     from wremnants.production import recoil_tools
 
     recoilHelper = recoil_tools.Recoil("highPU", args, flavor="mumu")
+
+
+def book_upsilon_validation(df, results, truth_shape):
+    """Book the helicity Jacobian and its fixed contribution in each visible projection."""
+    pt_bin = "upsilon_unfolded_gen_pt_bin"
+    y_bin = "upsilon_unfolded_gen_absy_bin"
+    df = df.Define("upsilonGenSupport", f"{pt_bin} < 0 || {y_bin} < 0 ? 0 : ({pt_bin} == 0 ? 1 : 2)")
+    df = df.Define("negativeUpsilonWeight", "upsilon_unfolded_weight < 0")
+    df = df.Define(
+        "upsilonHelicityDerivatives",
+        """
+        Eigen::TensorFixedSize<double, Eigen::Sizes<4>> derivatives;
+        for (int h = 0; h < 4; ++h)
+            derivatives(h) = original_spectrum_weight * upsilon_unfolded_dweight_dH[h];
+        return derivatives;
+        """,
+    )
+    truth_axes = [
+        hist.axis.Integer(0, n, name=name, underflow=False, overflow=False)
+        for n, name in zip(truth_shape, ("genPtBin", "genAbsYBin"))
+    ]
+    helicity = hist.axis.Integer(0, 4, name="helicity", underflow=False, overflow=False)
+    support = hist.axis.Integer(0, 3, name="genSupport", underflow=False, overflow=False)
+    negative = hist.axis.Boolean(name="negativeWeight")
+    mass = mll_regions_axes[0]
+    for observable in mll_regions_axes[1:]:
+        # The published stack projections integrate all ptll flows, and the
+        # regular bins of yll and cosThetaStarll when projecting those axes out.
+        projected = df
+        for axis in mll_regions_axes[1:]:
+            if axis.name not in (observable.name, "ptll"):
+                projected = projected.Filter(f"{axis.name} >= {axis.edges[0]} && {axis.name} < {axis.edges[-1]}")
+        axes = [mass, observable]
+        cols = [mass.name, observable.name]
+        results.append(
+            projected.Filter("upsilonGenSupport > 0").HistoBoost(
+                f"nominal_mllRegions_dH_{observable.name}", [*axes, *truth_axes],
+                [*cols, pt_bin, y_bin, "upsilonHelicityDerivatives"], tensor_axes=[helicity],
+                storage=hist.storage.Double(),
+            )
+        )
+        results.append(
+            projected.HistoBoost(
+                f"nominal_mllRegions_support_{observable.name}", [*axes, support, negative],
+                [*cols, "upsilonGenSupport", "negativeUpsilonWeight", "nominal_weight"],
+            )
+        )
+
+
+def book_upsilon_rows(df, dataset):
+    """Keep the native candidate and weight after all reconstruction filters."""
+    sel = df.Filter("mll >= 8.8 && mll < 10.8 && absYll < 2.4")
+    # Preserve the branch names consumed by the Upsilon skim readers.
+    sel = sel.Define("trigMuons_pt0", "firstMuons_pt0").Define("nonTrigMuons_pt0", "secondMuons_pt0")
+    columns = ["run", "luminosityBlock", "event", "mll", "ptll", "absYll",
+               "cosThetaStarll", "phiStarll", "nominal_weight", "trigMuons_pt0", "nonTrigMuons_pt0"]
+    if not dataset.is_data and args.smooth3dsf:
+        # Snapshot canonicalizes aliases. The TnP momentum can alias the tag
+        # momentum already in the skim, so give the efficiency inputs distinct columns.
+        for output, source in (("singleMuTagEfficiencyPt","firstMuons_tnpPt0"),
+                               ("singleMuTagEfficiencySAPt","firstMuons_SApt0"),
+                               ("singleMuTagEfficiencyUT","firstMuons_tnpUT0")):
+            sel = sel.Define(output, source)
+            columns.append(output)
+    if sel.HasColumn("singleMuTruthValid"):
+        columns.extend("singleMuTruth" + name for name in ("Valid", "Pt", "AbsY", "Mass", "Cos", "Phi"))
+    if sel.HasColumn("singleMuDYVariations"):
+        columns.append("singleMuDYVariations")
+    if not dataset.is_data:
+        muons = ["Muon_correctedEta", "Muon_correctedPt", "Muon_correctedPhi",
+                 "Muon_correctedCharge", "Muon_looseId", "unity"]
+        sel = sel.Define("singleMuPrefireStat", muon_prefiring_helper_stat, muons)
+        sel = sel.Define("singleMuPrefireSyst", muon_prefiring_helper_syst, muons)
+        sel = sel.Define("singleMuPrefire", """
+            ROOT::VecOps::RVec<float> r;
+            for (int i = 0; i < singleMuPrefireStat.dimension(0); ++i)
+                for (int j = 0; j < 2; ++j) r.push_back(singleMuPrefireStat(i,j));
+            r.push_back(singleMuPrefireSyst(0)); r.push_back(singleMuPrefireSyst(1));
+            return r;""")
+        sel = sel.Define("singleMuEcalPrefire", """
+            if (L1PreFiringWeight_ECAL_Nom == 0) return ROOT::VecOps::RVec<float>{1.f,1.f};
+            return ROOT::VecOps::RVec<float>{L1PreFiringWeight_ECAL_Dn / L1PreFiringWeight_ECAL_Nom,
+                                             L1PreFiringWeight_ECAL_Up / L1PreFiringWeight_ECAL_Nom};""")
+        columns.extend(["singleMuPrefire", "singleMuEcalPrefire"])
+    opts = ROOT.RDF.RSnapshotOptions()
+    opts.fLazy = True
+    skim_handles.append(sel.Snapshot("Events", str(Path(skim_job["directory"]) / "events.part.root"), columns, opts))
 
 
 def build_graph(df, dataset):
@@ -957,6 +1438,15 @@ def build_graph(df, dataset):
         df = df.Define("jackknife_sample", jackknife_helper, ["rdfslot_"])
 
     weightsum = df.SumAndCount("weight")
+    if args.singleMuonUpsilonSkim:
+        df = book_truth(df, results, dataset, args)
+
+    if args.upsilonUnfolded and dataset.name in UNFOLDED_UPSILON_SAMPLES:
+        df = define_upsilon_weight(df, dataset.name, args.upsilonUnfolded)
+        # The sample cross section and its inclusive signed normalization refer
+        # to the original filtered production. Only histogram fills receive
+        # the differential correction, through the nominal theory weight.
+        df = df.Alias("extra_weight", "upsilon_unfolded_weight")
 
     axes = nominal_axes
     cols = nominal_cols
@@ -1046,7 +1536,8 @@ def build_graph(df, dataset):
     if args.makeInsituEffMC and not dataset.is_data:
         df_unbiased = df
 
-    df = df.Filter(muon_selections.hlt_string(era))
+    if not args.muonEfficiencyHists:
+        df = df.Filter(muon_selections.hlt_string(era))
     if args.cvhBadModules == "veto":
         # CVH refit efficiency holes (badly aligned modules, incl. TIB-L2 detId
         # 369141860): remove the affected (eta,phi') rectangles from data and MC
@@ -1054,13 +1545,26 @@ def build_graph(df, dataset):
         # Disabled by the checks above when measuring that inefficiency.
         df = muon_efficiencies_cvh.apply_bad_module_veto(df, etaCut=args.vetoRecoEta)
 
-    df = muon_selections.select_veto_muons(
-        df,
-        nMuons=-1 if insituMode else 2,
-        etaCut=args.vetoRecoEta,
-        staPtCut=args.vetoRecoStaPt,
-        dxybsCut=args.dxybsVeto if args.dxybsVeto > 0 else args.dxybs,
-    )
+    if relaxedNonTrigMuon:
+        # exactly two muons with loose ID above the non-triggering muon threshold
+        # (global or tracker muons, no standalone requirement)
+        df = muon_selections.select_veto_muons(
+            df,
+            nMuons=2,
+            ptCut=args.nonTrigMuonPt,
+            etaCut=args.vetoRecoEta,
+            dxybsCut=args.dxybsVeto if args.dxybsVeto > 0 else args.dxybs,
+            useGlobalOrTrackerVeto=True,
+            tightGlobalOrTracker=False,
+        )
+    else:
+        df = muon_selections.select_veto_muons(
+            df,
+            nMuons=-1 if insituMode else 2,
+            etaCut=args.vetoRecoEta,
+            staPtCut=args.vetoRecoStaPt,
+            dxybsCut=args.dxybsVeto if args.dxybsVeto > 0 else args.dxybs,
+        )
     isoThreshold = args.isolationThreshold
     # Tag-and-probe-aligned probe collection for the in-situ efficiency method:
     # the T&P IDIP denominator (Steve.py BasicProbe_Muons) is the good global
@@ -1098,23 +1602,35 @@ def build_graph(df, dataset):
             same_sign_charge=sameSignCharge,
         )
     else:
-        passIsoBoth = args.muonIsolation[0] + args.muonIsolation[1] == 2
+        passIsoBoth = args.muonIsolation[0] + args.muonIsolation[1] == 2 and not relaxedNonTrigMuon
         df = muon_selections.select_good_muons(
             df,
             args.pt[1],
             args.pt[2],
-            nMuons=2,
+            nMuons=-1 if relaxedNonTrigMuon else 2,
             use_trackerMuons=args.trackerMuons,
             use_isolation=passIsoBoth,
             isoBranch=isoBranch,
             isoThreshold=isoThreshold,
             requirePixelHits=args.requirePixelHits,
             dxybsCut=args.dxybs,
+            requireID=not args.muonEfficiencyHists,
         )
+        if relaxedNonTrigMuon:
+            # the triggering muon from the good muons, the other one from the veto muons
+            # above the lower threshold
+            secondSelection = (
+                f"vetoMuons && Muon_correctedPt > {args.nonTrigMuonPt} "
+                f"&& Muon_correctedPt < {args.pt[2]} && abs(Muon_dxybs) < {args.dxybs}"
+            )
+            if args.nonTrigMuonId == "medium":
+                secondSelection += " && Muon_mediumId"
+            df = df.Define("relaxedPartnerMuons", secondSelection)
         df = muon_selections.define_two_muons(
             df,
             dilepton=useDileptonTriggerSelection,
             muons="goodMuons",
+            selection_second="relaxedPartnerMuons" if relaxedNonTrigMuon else None,
             same_sign_charge=sameSignCharge,
         )
         # iso cut applied here, if requested, because it needs the muon collections
@@ -1145,9 +1661,10 @@ def build_graph(df, dataset):
     df = muon_selections.select_standalone_muons(
         df, dataset, args.trackerMuons, "firstMuons"
     )
-    df = muon_selections.select_standalone_muons(
-        df, dataset, args.trackerMuons, "secondMuons"
-    )
+    if not relaxedNonTrigMuon:
+        df = muon_selections.select_standalone_muons(
+            df, dataset, args.trackerMuons, "secondMuons"
+        )
 
     if useDileptonTriggerSelection:
         # both legs trigger-matched (OR), defines per-leg passTrigger0 flags;
@@ -1162,11 +1679,78 @@ def build_graph(df, dataset):
         df = df.Alias("muonsMinus_mom4", "firstMuons_mom4")
         df = df.Alias("muonsPlus_mom4", "secondMuons_mom4")
     else:
-        # W-like single-muon trigger: first = triggering muon, charge defined
-        # by the event number
-        df = muon_selections.apply_triggermatching_muon(
-            df, dataset, "firstMuons", era=era
-        )
+        if args.muonEfficiencyHists:
+            # the HLT and its match to the muon, recorded instead of required
+            df = df.Define(
+                "goodTrigObjs",
+                f"wrem::goodMuonTriggerCandidate<wrem::Era::Era_{era}>(TrigObj_id,TrigObj_filterBits)",
+            )
+            df = df.Define(
+                "firstMuons_passTrigger0",
+                f"({muon_selections.hlt_string(era)}) && wrem::hasTriggerMatch(firstMuons_eta0,firstMuons_phi0,TrigObj_eta[goodTrigObjs],TrigObj_phi[goodTrigObjs])",
+            )
+            df = df.Define("firstMuons_passID0", "Muon_mediumId[firstMuons][0]")
+            df = df.Define(
+                "dRll",
+                "std::sqrt(wrem::deltaR2(firstMuons_eta0, firstMuons_phi0, secondMuons_eta0, secondMuons_phi0))",
+            )
+            # hadronic activity in the jet of the muon: the jet pt over the muon pt minus 1
+            # (Muon_jetRelIso, PF isolation if there is no matched jet), without the second
+            # muon if it is clustered into the same jet
+            df = df.Define(
+                "firstMuons_jetActivity0",
+                """int i = ROOT::VecOps::ArgMax(firstMuons); int j = ROOT::VecOps::ArgMax(secondMuons);
+                float act = Muon_jetRelIso[i];
+                if (Muon_jetIdx[i] >= 0 && Muon_jetIdx[i] == Muon_jetIdx[j]) act -= Muon_pt[j] / Muon_pt[i];
+                return act;""",
+            )
+            # the same, with the second muon subtracted at the jet energy scale (it enters
+            # Muon_jetRelIso times the jet energy correction)
+            df = df.Define("firstMuons_idx0", "int(ROOT::VecOps::ArgMax(firstMuons))")
+            df = df.Define("secondMuons_idx0", "int(ROOT::VecOps::ArgMax(secondMuons))")
+            df = df.Define("firstMuons_jetIdx0", "int(Muon_jetIdx[firstMuons_idx0])")
+            df = df.Define(
+                "firstMuons_partnerInJet0",
+                "firstMuons_jetIdx0 >= 0 && Muon_jetIdx[secondMuons_idx0] == firstMuons_jetIdx0",
+            )
+            df = df.Define(
+                "firstMuons_jetActivityJEC0",
+                """float act = Muon_jetRelIso[firstMuons_idx0];
+                if (firstMuons_partnerInJet0) act -= Muon_pt[secondMuons_idx0] / (1. - Jet_rawFactor[firstMuons_jetIdx0]) / Muon_pt[firstMuons_idx0];
+                return act;""",
+            )
+            # distance between the muon and the hadronic rest of its jet (raw jet minus the
+            # muons); 9 if there is no jet or no rest
+            df = df.Define(
+                "firstMuons_dRhad0",
+                """if (firstMuons_jetIdx0 < 0) return 9.f;
+                const int J = firstMuons_jetIdx0;
+                const double raw = 1. - Jet_rawFactor[J];
+                ROOT::Math::PxPyPzEVector rest(ROOT::Math::PtEtaPhiMVector(Jet_pt[J] * raw, Jet_eta[J], Jet_phi[J], Jet_mass[J] * raw));
+                rest -= ROOT::Math::PxPyPzEVector(ROOT::Math::PtEtaPhiMVector(Muon_pt[firstMuons_idx0], Muon_eta[firstMuons_idx0], Muon_phi[firstMuons_idx0], wrem::muon_mass));
+                if (firstMuons_partnerInJet0) rest -= ROOT::Math::PxPyPzEVector(ROOT::Math::PtEtaPhiMVector(Muon_pt[secondMuons_idx0], Muon_eta[secondMuons_idx0], Muon_phi[secondMuons_idx0], wrem::muon_mass));
+                if (rest.Pt() < 1.) return 9.f;
+                return float(std::sqrt(wrem::deltaR2(rest.Eta(), rest.Phi(), Muon_eta[firstMuons_idx0], Muon_phi[firstMuons_idx0])));""",
+            )
+            # hadronic activity outside the jet of the muon: muon-subtracted raw pt of the other
+            # jets within dR < 1 of the muon, over the muon pt
+            df = df.Define(
+                "firstMuons_outActivity0",
+                """float sum = 0;
+                const float eta = Muon_eta[firstMuons_idx0], phi = Muon_phi[firstMuons_idx0];
+                for (int k = 0; k < int(Jet_pt.size()); ++k) {
+                    if (k == firstMuons_jetIdx0) continue;
+                    if (wrem::deltaR2(Jet_eta[k], Jet_phi[k], eta, phi) < 1.) sum += Jet_pt[k] * (1. - Jet_rawFactor[k]) * (1. - Jet_muonSubtrFactor[k]);
+                }
+                for (int k = 0; k < int(CorrT1METJet_rawPt.size()); ++k) {
+                    if (wrem::deltaR2(CorrT1METJet_eta[k], CorrT1METJet_phi[k], eta, phi) < 1.) sum += CorrT1METJet_rawPt[k] * (1. - CorrT1METJet_muonSubtrFactor[k]);
+                }
+                return sum / Muon_pt[firstMuons_idx0];""",
+            )
+        else:
+            df = muon_selections.apply_triggermatching_muon(
+                df, dataset, "firstMuons", era=era
+            )
         df = df.Define("firstMuon_isNegative", "firstMuons_charge0 == -1")
         df = df.Define(
             "muonsMinus_pt0", "firstMuon_isNegative ? firstMuons_pt0 : secondMuons_pt0"
@@ -1210,6 +1794,53 @@ def build_graph(df, dataset):
         df = df.Alias("secondMuons_tnpCharge0", "secondMuons_charge0")
 
     df = df.Define("ptll", "ll_mom4.pt()")
+    if args.muonEfficiencyHists:
+        # triggering muon projected on the reconstructed dimuon pt (the boson, or the onium)
+        df = df.Define(
+            "firstMuons_uTreco0",
+            "wrem::zqtproj0_boson(firstMuons_pt0, firstMuons_phi0, ll_mom4.pt(), ll_mom4.phi())",
+        )
+        # origin of the onium that decays to the muons, from the generator record (the custom
+        # NanoAOD keeps the onia, the chi states and the colour-octet states): 0 direct (or no
+        # onium), 1 from a chi_c / chi_b decay, 2 from a higher 3S1 state
+        if dataset.is_data:
+            df = df.DefinePerSample("oniumProd", "0")
+        else:
+            df = df.Define(
+                "oniumProd",
+                """for (size_t i = 0; i < GenPart_pdgId.size(); ++i) {
+                    if (std::abs(GenPart_pdgId[i]) != 13 || GenPart_status[i] != 1) continue;
+                    int j = GenPart_genPartIdxMother[i];
+                    if (j < 0) continue;
+                    const int id = GenPart_pdgId[j];
+                    if (id != 443 && id != 100443 && id != 553 && id != 100553 && id != 200553) continue;
+                    while (GenPart_genPartIdxMother[j] >= 0 && GenPart_pdgId[GenPart_genPartIdxMother[j]] == id) j = GenPart_genPartIdxMother[j];
+                    const int m = GenPart_genPartIdxMother[j] >= 0 ? std::abs(GenPart_pdgId[GenPart_genPartIdxMother[j]]) : 0;
+                    if (m == 10441 || m == 20443 || m == 445 || m == 10551 || m == 20553 || m == 555) return 1;
+                    if (m == 100443 || m == 100553 || m == 200553) return 2;
+                    return 0;
+                }
+                return 0;""",
+            )
+        # the same from the hadronic recoil: boson = -(recoil) = MET + both muons (uncalibrated MET)
+        for met in ("DeepMETPVRobust", "RawMET"):
+            df = df.Define(
+                f"bosonRec{met}",
+                f"""TVector2 b, m1, m2;
+                b.SetMagPhi({met}_pt, {met}_phi);
+                m1.SetMagPhi(firstMuons_pt0, firstMuons_phi0);
+                m2.SetMagPhi(secondMuons_pt0, secondMuons_phi0);
+                return b + m1 + m2;""",
+            )
+            df = df.Define(
+                f"firstMuons_uTrec{met}0",
+                f"wrem::zqtproj0_boson(firstMuons_pt0, firstMuons_phi0, bosonRec{met}.Mod(), bosonRec{met}.Phi())",
+            )
+        # and its component along the dimuon direction
+        df = df.Define(
+            "uparBosonDeepMETPVRobust",
+            "TVector2 q; q.SetMagPhi(1., ll_mom4.phi()); return float(bosonRecDeepMETPVRobust * q);",
+        )
     df = df.Define("yll", "ll_mom4.Rapidity()")
     df = df.Define("absYll", "std::fabs(yll)")
     # reco Z phi for the reco-uT fit axis on failHLT/failIso histograms.
@@ -1330,12 +1961,6 @@ def build_graph(df, dataset):
         # (set at construction): reco+tracking-only in in-situ mode, the full
         # T&P set (incl. uT when 3D, passIso, passTrigger for Dilepton) otherwise.
         # careful, first all firstMuon variables, then all secondMuon
-        columnsForSF = [
-            f"{t}Muons_{v}"
-            for t in ["first", "second"]
-            for v in muon_efficiency_helper.muon_vars
-        ]
-
         # uT (gen-level projection of the boson onto the muon pT direction):
         # in in-situ mode always defined (needed by the in-situ helper for the
         # (pT, uT) HLT/Iso Chebyshev terms, matching the SMP-23-002 convention,
@@ -1359,14 +1984,13 @@ def build_graph(df, dataset):
         # only in in-situ mode (ID/HLT/Iso are determined in-situ instead),
         # full tag-and-probe set otherwise
         if not args.noScaleFactors:
-            df = df.Define(
-                "weight_fullMuonSF_withTrackingReco",
-                muon_efficiency_helper,
-                columnsForSF,
-            )
+            sf_helper = muon_efficiency_helper_trigMuon if relaxedNonTrigMuon else muon_efficiency_helper
+            sf_legs = ("firstMuons",) if relaxedNonTrigMuon else ("firstMuons", "secondMuons")
+            columnsForSF = [f"{leg}_{v}" for leg in sf_legs for v in sf_helper.muon_vars]
+            df = df.Define("weight_fullMuonSF_withTrackingReco", sf_helper, columnsForSF)
             weight_expr += "*weight_fullMuonSF_withTrackingReco"
 
-            if args.cvhBadModules == "sf":
+            if args.cvhBadModules == "sf" and not relaxedNonTrigMuon:
                 # alternative to the geometric veto applied above: downweight MC
                 # in the affected (eta,phi') cells by the measured data/MC
                 # efficiency ratio. See muon_efficiencies_cvh.hpp; charge/pt undo
@@ -1410,6 +2034,19 @@ def build_graph(df, dataset):
             )
             weight_expr += "*weight_pixel_multiplicity"
 
+        # Per-leg prompt-muon flag (NanoAOD Muon_genPartFlav: 1 = prompt,
+        # 15 = from prompt tau). Used by the in-situ efficiency helpers so
+        # nonprompt/fake muons (heavy flavor, decay-in-flight, unmatched) do
+        # not receive prompt scale factors or fail-factor variations.
+        df = df.Define(
+            "firstMuons_isPrompt0",
+            "(Muon_genPartFlav[firstMuons][0] == 1) || (Muon_genPartFlav[firstMuons][0] == 15)",
+        )
+        df = df.Define(
+            "secondMuons_isPrompt0",
+            "(Muon_genPartFlav[secondMuons][0] == 1) || (Muon_genPartFlav[secondMuons][0] == 15)",
+        )
+
         # Iterative in-situ SF (iteration >= 1): fold the post-fit central
         # reweight W(theta_central) into the *experimental* weight here -- exactly
         # like the reco/tracking SF above -- so it is part of nominal_weight
@@ -1442,7 +2079,7 @@ def build_graph(df, dataset):
                 "(insituW_firstTag && insituW_secondTag) ? isEvenEvent "
                 ": static_cast<bool>(!insituW_firstTag)",
             )
-            for _v in ["pt0", "eta0", "charge0", "tnpUT0"]:
+            for _v in ["pt0", "eta0", "charge0", "tnpUT0", "isPrompt0"]:
                 df = df.Define(
                     f"insituW_probe_{_v}",
                     f"insituW_probeIsFirst ? firstMuons_{_v} : secondMuons_{_v}",
@@ -1468,10 +2105,12 @@ def build_graph(df, dataset):
                     "insituW_probe_eta0",
                     "insituW_probe_charge0",
                     "insituW_probe_tnpUT0",
+                    "insituW_probe_isPrompt0",
                     "insituW_tag_pt0",
                     "insituW_tag_eta0",
                     "insituW_tag_charge0",
                     "insituW_tag_tnpUT0",
+                    "insituW_tag_isPrompt0",
                     "insituW_cat",
                 ],
             )
@@ -1500,6 +2139,7 @@ def build_graph(df, dataset):
         if dataset.group == "Top":
             # the size of the top pt reweighting itself is taken as its uncertainty
             df = df.Define("nominal_weight_noTopPt", "nominal_weight/topPtWeight")
+            df = top_corrections.define_top_theory_weights(df, dataset.name)
 
         df = df.Define(
             "Mupluscor_mom4",
@@ -1529,6 +2169,17 @@ def build_graph(df, dataset):
         df = df.Define(
             "ptv", "std::array<double, 2>{Mupluscor_mom4.pt(), Muminuscor_mom4.pt()}"
         )
+
+    if args.singleMuonUpsilonSkim:
+        book_upsilon_rows(df, dataset)
+        return results, weightsum
+
+    if args.zCompanionVeto:
+        # The companion and W-like recoil helpers use the original charge-ordered leg names.
+        for role, leg in (("trigMuons", "firstMuons"), ("nonTrigMuons", "secondMuons")):
+            for suffix in ("", "_pt0", "_eta0", "_phi0", "_charge0", "_passTrigger0", "_passIso0"):
+                df = df.Alias(role + suffix, leg + suffix)
+        return book_z_companion(df, dataset, recoilHelper), weightsum
 
     if recoilHelper is not None:
         df = recoilHelper.recoil_Z_muons(
@@ -1661,8 +2312,8 @@ def build_graph(df, dataset):
             "firstMuons_tag0 ? firstMuons_charge0 : secondMuons_charge0",
         )
         if not dataset.is_data:
-            # gen-level uT used by the in-situ helper (matches SMP-23-002 SF
-            # parameterisation; only MC events are reweighted)
+            # gen-level uT and prompt flag used by the in-situ helper (matches
+            # SMP-23-002 SF parameterisation; only prompt MC legs are reweighted)
             df_1HLT = df_1HLT.Define(
                 "probeMuons_tnpUT0",
                 "firstMuons_tag0 ? secondMuons_tnpUT0 : firstMuons_tnpUT0",
@@ -1670,6 +2321,14 @@ def build_graph(df, dataset):
             df_1HLT = df_1HLT.Define(
                 "tagMuons_tnpUT0",
                 "firstMuons_tag0 ? firstMuons_tnpUT0 : secondMuons_tnpUT0",
+            )
+            df_1HLT = df_1HLT.Define(
+                "probeMuons_isPrompt0",
+                "firstMuons_tag0 ? secondMuons_isPrompt0 : firstMuons_isPrompt0",
+            )
+            df_1HLT = df_1HLT.Define(
+                "tagMuons_isPrompt0",
+                "firstMuons_tag0 ? firstMuons_isPrompt0 : secondMuons_isPrompt0",
             )
 
         df_1HLT_passID = df_1HLT.Filter("probeMuons_passID0 == 1")
@@ -1716,6 +2375,14 @@ def build_graph(df, dataset):
             df_2HLT = df_2HLT.Define(
                 "tagMuons_tnpUT0",
                 "isEvenEvent ? secondMuons_tnpUT0 : firstMuons_tnpUT0",
+            )
+            df_2HLT = df_2HLT.Define(
+                "probeMuons_isPrompt0",
+                "isEvenEvent ? firstMuons_isPrompt0 : secondMuons_isPrompt0",
+            )
+            df_2HLT = df_2HLT.Define(
+                "tagMuons_isPrompt0",
+                "isEvenEvent ? secondMuons_isPrompt0 : firstMuons_isPrompt0",
             )
 
         df_2HLT_passIso = df_2HLT.Filter("probeMuons_passIso0 == 1")
@@ -1792,6 +2459,20 @@ def build_graph(df, dataset):
                 "cols": cols_probe_ID,
             },
         }
+        if args.insituPromptOnlyFails and not dataset.is_data:
+            # Keep only prompt pairs (genPartFlav in {1, 15}; 0 unmatched is
+            # nonprompt) in all three fail regions; for Top in failIso/failHLT
+            # also book a dedicated nonprompt branch extracted as NonpromptTop.
+            prompt_expr = "tagMuons_isPrompt0 && probeMuons_isPrompt0"
+            for _cat in ("failIso", "failHLT", "failID"):
+                _df_full = dfs[_cat]["df"]
+                dfs[_cat]["df"] = _df_full.Filter(prompt_expr)
+                if dataset.group == "Top" and _cat in ("failIso", "failHLT"):
+                    dfs[f"{_cat}_nonprompt"] = {
+                        "df": _df_full.Filter(f"!({prompt_expr})"),
+                        "axes": dfs[_cat]["axes"],
+                        "cols": dfs[_cat]["cols"],
+                    }
     else:
         # classic tag-and-probe analysis: single nominal channel, no
         # in-situ fit categories
@@ -2077,6 +2758,60 @@ def build_graph(df, dataset):
         axes = info["axes"]
         cols = info["cols"]
 
+        if channel == "nominal" and (args.muonEfficiencyHists or args.mllRegions):
+            diagnostic_weight = [] if dataset.is_data else ["nominal_weight"]
+            if args.muonEfficiencyHists:
+                results.append(
+                    df.HistoBoost(
+                        "muonEff_trigMuon",
+                        muon_eff_axes,
+                        [*muon_eff_cols, *diagnostic_weight],
+                    )
+                )
+                results.append(
+                    df.Filter("firstMuons_passID0").HistoBoost(
+                        "muonEffActivity_trigMuon",
+                        muon_eff_activity_axes,
+                        [*muon_eff_activity_cols, *diagnostic_weight],
+                    )
+                )
+                results.append(
+                    df.Filter("firstMuons_passID0").HistoBoost(
+                        "muonEffLocal_trigMuon",
+                        muon_eff_local_axes,
+                        [*muon_eff_local_cols, *diagnostic_weight],
+                    )
+                )
+                for name, kin_axes, kin_cols in muon_eff_kin_hists:
+                    results.append(
+                        df.Filter("firstMuons_passID0").HistoBoost(
+                            name, kin_axes, [*kin_cols, *diagnostic_weight]
+                        )
+                    )
+            if args.mllRegions:
+                results.append(
+                    df.HistoBoost(
+                        "nominal_mllRegions",
+                        mll_regions_axes,
+                        [*mll_regions_cols, *diagnostic_weight],
+                    )
+                )
+                if args.mllRegionsCorrectionControl and not dataset.is_data:
+                    excluded = []
+                    if df.HasColumn("upsilon_unfolded_weight"):
+                        excluded.append("extra_weight")
+                    if df.HasColumn("dy_vacuum_polarization_weight"):
+                        excluded.append("dy_vacuum_polarization_weight")
+                    if excluded:
+                        original = theory_corrections.build_weight_expr(df, exclude_weights=excluded)
+                        df = df.Define("original_spectrum_weight", original)
+                        results.append(df.HistoBoost("nominal_mllRegions_original", mll_regions_axes,
+                                                     [*mll_regions_cols, "original_spectrum_weight"]))
+                        if df.HasColumn("upsilon_unfolded_weight"):
+                            pt, y, _, _ = load_upsilon_payload(args.upsilonUnfolded)
+                            book_upsilon_validation(df, results, (len(pt) - 1, len(y) - 1))
+
+
         if dataset.is_data:
             if args.nToysMC > 0:
                 axes = [*axes, axis_toys]
@@ -2114,6 +2849,18 @@ def build_graph(df, dataset):
 
             results.append(df.HistoBoost(channel, axes, [*cols, "nominal_weight"]))
 
+            if args.splitPromptNonprompt and args.insituEffMCFile is not None:
+                results.append(
+                    df.Filter("tagMuons_isPrompt0 && probeMuons_isPrompt0").HistoBoost(
+                        f"{channel}_prompt", axes, [*cols, "nominal_weight"]
+                    )
+                )
+                results.append(
+                    df.Filter("!(tagMuons_isPrompt0 && probeMuons_isPrompt0)").HistoBoost(
+                        f"{channel}_nonprompt", axes, [*cols, "nominal_weight"]
+                    )
+                )
+
             if dataset.group == "Top":
                 systematics.add_syst_hist(
                     results,
@@ -2121,6 +2868,9 @@ def build_graph(df, dataset):
                     f"{channel}_topPtNNLO",
                     axes,
                     [*cols, "nominal_weight_noTopPt"],
+                )
+                top_corrections.add_top_theory_hists(
+                    results, df, axes, cols, base_name=channel
                 )
 
             if isZ:
@@ -2361,7 +3111,7 @@ def build_graph(df, dataset):
                     muon_insitu_efficiency_helper,
                     axes,
                     cols,
-                    category=channel,
+                    category=channel.removesuffix("_nonprompt"),
                     base_name=channel,
                 )
 
@@ -2640,6 +3390,9 @@ def build_graph(df, dataset):
 
 logger.debug(f"Datasets are {[d.name for d in datasets]}")
 resultdict = narf.build_and_run(datasets[::-1], build_graph)
+if args.singleMuonUpsilonSkim:
+    for handle in skim_handles:
+        handle.GetValue()
 for channel in systematics.insitu_category_index:
     systematics.normalize_ps_weight_hists(resultdict, base_name=channel)
 
@@ -2647,6 +3400,23 @@ if not args.noScaleToData:
     scale_to_data(resultdict)
     aggregate_groups(datasets, resultdict, args.aggregateGroups)
 
+if args.insituPromptOnlyFails and "Top" in resultdict:
+    top_out = resultdict["Top"]["output"]
+    np_out = {}
+    for k in list(top_out.keys()):
+        for pfx in ("failIso_nonprompt", "failHLT_nonprompt"):
+            if k == pfx or k.startswith(f"{pfx}_"):
+                np_out[k.replace("_nonprompt", "", 1)] = top_out.pop(k)
+    if np_out:
+        top_ds = dict(resultdict["Top"]["dataset"])
+        top_ds["name"] = "NonpromptTop"
+        resultdict["NonpromptTop"] = {
+            "output": np_out,
+            "dataset": top_ds,
+            "weight_sum": resultdict["Top"]["weight_sum"],
+        }
+
 write_analysis_output(
-    resultdict, f"{os.path.basename(__file__).replace('py', 'hdf5')}", args
+    resultdict, f"{os.path.basename(__file__).replace('py', 'hdf5')}", args,
+    name_append=["upsilonUnfolded"] if args.upsilonUnfolded else [],
 )
