@@ -1370,6 +1370,7 @@ def build_graph(df, dataset):
                 smooth3dsf=True if insituMode else args.smooth3dsf,
                 colNamePrefix=_prefix,
                 addWithTnpMuonVar=useTnpMuonVarForSF,
+                isOnium=dataset.group == "Quarkonia",
             )
         if not useTnpMuonVarForSF:
             # When useTnpMuonVarForSF is False, only _uT0 is defined by
