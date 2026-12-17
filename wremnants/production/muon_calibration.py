@@ -658,16 +658,76 @@ _W_FOLDED_AXIS_KINDS = {
     "passIso": 4,  # FoldedWAxisKind::PASSISO
 }
 
+_W_FOLDED_CONST_AXES = frozenset(
+    {
+        "eta",
+        "charge",
+        "phi",
+        "dxybs",
+        "nRecoVtx",
+        "run",
+        "toys",
+        "ut",
+        "utAngleSign",
+        "passTrigger",
+        "acceptance",
+        common.mc_stat_fold_axis_name,
+    }
+)
+
 _Z_FOLDED_AXIS_KINDS = {
     "mll": 0,  # FoldedZAxisKind::MLL
     "ptll": 1,  # FoldedZAxisKind::PTLL
     "yll": 2,  # FoldedZAxisKind::YLL
     "absYll": 3,  # FoldedZAxisKind::ABSYLL
+    "trigMuons_pt0": 4,  # FoldedZAxisKind::PT_FIRST
+    "nonTrigMuons_pt0": 5,  # FoldedZAxisKind::PT_SECOND
     "firstMuons_pt0": 4,  # FoldedZAxisKind::PT_FIRST
     "secondMuons_pt0": 5,  # FoldedZAxisKind::PT_SECOND
     "ptMinus": 6,  # FoldedZAxisKind::PT_MINUS
     "ptPlus": 7,  # FoldedZAxisKind::PT_PLUS
 }
+
+_Z_FOLDED_CONST_AXES = frozenset(
+    {
+        "etaPlus",
+        "etaMinus",
+        "absEtaPlus",
+        "absEtaMinus",
+        "etaAbsEta",
+        "etaRegionSign",
+        "etaRegionRange",
+        "etaSum",
+        "etaDiff",
+        "trigMuons_eta0",
+        "trigMuons_abseta0",
+        "trigMuons_charge0",
+        "nonTrigMuons_eta0",
+        "nonTrigMuons_abseta0",
+        "nonTrigMuons_charge0",
+        "firstMuons_eta0",
+        "firstMuons_abseta0",
+        "firstMuons_charge0",
+        "secondMuons_eta0",
+        "secondMuons_abseta0",
+        "secondMuons_charge0",
+        "massVgen",
+        "ewMll",
+        "ewMlly",
+        "ewLogDeltaM",
+        "run",
+        "nRecoVtx",
+        "toys",
+        "sample_split",
+        "jackknife_sample",
+        "acceptance",
+        common.mc_stat_fold_axis_name,
+    }
+)
+
+
+def _is_folded_const_axis(name, const_axes):
+    return name in const_axes or name.endswith(("Gen", "gen"))
 
 
 class FoldedResponseHelpers:
@@ -854,6 +914,19 @@ def add_folded_response_hists(
     """
     if folded is None:
         return df
+    unknown_axes = [
+        ax.name
+        for ax in axes
+        if ax.name not in _W_FOLDED_AXIS_KINDS
+        and not _is_folded_const_axis(ax.name, _W_FOLDED_CONST_AXES)
+    ]
+    if unknown_axes:
+        raise ValueError(
+            "add_folded_response_hists: unsupported axis(es) "
+            f"{unknown_axes} (not mapped along the muon pT trajectory and not "
+            "known muon-pT-independent); supported dependent axes are "
+            f"{sorted(_W_FOLDED_AXIS_KINDS)}"
+        )
     dep_indices = []
     dep_kinds = ROOT.std.vector["int"]()
     dep_axes = []
@@ -952,6 +1025,19 @@ def add_folded_response_hists_dilepton(
     """
     if folded is None:
         return df
+    unknown_axes = [
+        ax.name
+        for ax in axes
+        if ax.name not in _Z_FOLDED_AXIS_KINDS
+        and not _is_folded_const_axis(ax.name, _Z_FOLDED_CONST_AXES)
+    ]
+    if unknown_axes:
+        raise ValueError(
+            "add_folded_response_hists_dilepton: unsupported axis(es) "
+            f"{unknown_axes} (not mapped along the muon pT trajectory and not "
+            "known muon-pT-independent); supported dependent axes are "
+            f"{sorted(_Z_FOLDED_AXIS_KINDS)}"
+        )
     dep_indices = []
     dep_kinds = ROOT.std.vector["int"]()
     dep_axes = []
