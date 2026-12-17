@@ -64,6 +64,8 @@ def add_merged_group(dg, name, split=False):
                 del members[m]
     components = {c: members for c, members in components.items() if members}
     if not components:
+        # e.g. auxiliary samples that were not loaded: an empty group has no
+        # histograms and would break the fit setup
         logger.debug(f"No members for the merged group {name}, it is not added")
         return
     if split:
