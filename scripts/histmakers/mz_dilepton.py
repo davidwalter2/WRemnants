@@ -320,6 +320,11 @@ if args.muonResponseFolded and (
     )
 
 mass_min, mass_max = binning.get_default_mz_window()
+axis_mll_wide = hist.axis.Regular(200, 0, 200, name="mll")
+# The selection keeps the mll sidebands up to the nominal weights for the wide
+# mll validation histograms, then cuts on the Z window. Not in in-situ mode,
+# where the selection up to the fit categories mixes passing and failing probes.
+mllWideWindow = not args.noAuxiliaryHistograms and not insituMode
 
 ewMassBins = binning.make_bw_binning(mass=91.1535, width=2.4932, initialStep=0.010)
 
@@ -1167,8 +1172,13 @@ def build_graph(df, dataset):
         "secondMuons_passIso0", f"{isoBranch}[secondMuons][0] < {isoThreshold}"
     )
 
+    # Keep the sidebands through the trigger selection and nominal weights for validation.
     df = muon_selections.select_z_candidate(
-        df, mass_min, mass_max, name_first="firstMuons", name_second="secondMuons"
+        df,
+        axis_mll_wide.edges[0] if mllWideWindow else mass_min,
+        axis_mll_wide.edges[-1] if mllWideWindow else mass_max,
+        name_first="firstMuons",
+        name_second="secondMuons",
     )
 
     df = muon_selections.select_standalone_muons(
@@ -1553,6 +1563,28 @@ def build_graph(df, dataset):
         df = df.Define(
             "ptv", "std::array<double, 2>{Mupluscor_mom4.pt(), Muminuscor_mom4.pt()}"
         )
+
+    if mllWideWindow:
+        results.append(
+            df.HistoBoost("nominal_mllWide", [axis_mll_wide], ["mll", "nominal_weight"])
+        )
+        if not dataset.is_data:
+            df = df.Define(
+                "nominal_weight_noVP",
+                theory_corrections.build_weight_expr(
+                    df, exclude_weights=["dy_vacuum_polarization_weight"]
+                ),
+            )
+            results.append(
+                df.HistoBoost(
+                    "nominal_mllWide_noVP",
+                    [axis_mll_wide],
+                    ["mll", "nominal_weight_noVP"],
+                )
+            )
+
+        # All existing histograms use the standard Z mass window.
+        df = df.Filter(f"mll >= {mass_min} && mll < {mass_max}")
 
     if recoilHelper is not None:
         df = recoilHelper.recoil_Z_muons(
