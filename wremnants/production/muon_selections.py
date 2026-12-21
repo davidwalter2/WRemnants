@@ -169,35 +169,26 @@ def select_good_muons(
 
 def apply_low_mass_dimuon_veto(df, invert=False, same_sign=False):
     """Test the single selected analysis muon against all other standard KF muons."""
-    ss_flag = "true" if same_sign else "false"
-    df = df.Define(
-        "hasLowMassDimuon",
-        "wrem::hasLowMassDimuon(goodMuons_pt0, goodMuons_eta0, goodMuons_phi0, "
-        "goodMuons_charge0, ROOT::VecOps::ArgMax(goodMuons), Muon_pt, Muon_eta, "
-        f"Muon_phi, Muon_mass, Muon_charge, Muon_looseId, Muon_dz, {ss_flag})",
+    df = df.Define("goodMuons_idx0", "ROOT::VecOps::ArgMax(goodMuons)")
+    df = df.Define("goodMuons_dz0", "Muon_dz[goodMuons_idx0]")
+    pair_args = (
+        "goodMuons_pt0, goodMuons_eta0, goodMuons_phi0, goodMuons_charge0, "
+        "goodMuons_dz0, goodMuons_idx0, Muon_pt, Muon_eta, Muon_phi, Muon_mass, "
+        f"Muon_charge, Muon_looseId, Muon_dz, {'true' if same_sign else 'false'}"
     )
+    df = df.Define("hasLowMassDimuon", f"wrem::hasLowMassDimuon({pair_args})")
     if invert:
         df = df.Filter(
             "hasLowMassDimuon",
             "invertedLowMassDimuonVetoSS" if same_sign else "invertedLowMassDimuonVeto",
         )
-        df = df.Define(
-            "lowMassDimuon_pair",
-            "wrem::lowMassDimuonPair(goodMuons_pt0, goodMuons_eta0, goodMuons_phi0, "
-            "goodMuons_charge0, ROOT::VecOps::ArgMax(goodMuons), Muon_pt, Muon_eta, "
-            f"Muon_phi, Muon_mass, Muon_charge, Muon_looseId, Muon_dz, {ss_flag})",
-        )
+        df = df.Define("lowMassDimuon_pair", f"wrem::lowMassDimuonPair({pair_args})")
         df = df.Define("lowMassDimuon_mll", "lowMassDimuon_pair.mll")
         df = df.Define("lowMassDimuon_dR", "lowMassDimuon_pair.dR")
         df = df.Define("lowMassDimuon_compPt", "lowMassDimuon_pair.compPt")
         # The control plots use the highest-pT companion. The fit templates
         # use the lowest-mass pair and reuse its index for tag shifts.
-        df = df.Define(
-            "lowMassDimuonPair",
-            "wrem::lowestMassDimuonPair(goodMuons_pt0, goodMuons_eta0, goodMuons_phi0, "
-            "goodMuons_charge0, ROOT::VecOps::ArgMax(goodMuons), Muon_pt, Muon_eta, "
-            f"Muon_phi, Muon_mass, Muon_charge, Muon_looseId, Muon_dz, {ss_flag})",
-        )
+        df = df.Define("lowMassDimuonPair", f"wrem::lowestMassDimuonPair({pair_args})")
         df = df.Define("lowMassDimuonMass", "lowMassDimuonPair.first")
         return df
     return df.Filter("!hasLowMassDimuon", "lowMassDimuonVeto")

@@ -96,19 +96,21 @@ double deltaR2(float eta1, float phi1, float eta2, float phi2) {
 
 template <typename Charge, typename Id>
 bool hasLowMassDimuon(double tagPt, double tagEta, double tagPhi, int tagCharge,
-                      std::size_t tagIdx, const Vec_f &pt, const Vec_f &eta,
-                      const Vec_f &phi, const Vec_f &mass,
+                      double tagDz, std::size_t tagIdx, const Vec_f &pt,
+                      const Vec_f &eta, const Vec_f &phi, const Vec_f &mass,
                       const RVec<Charge> &charge, const RVec<Id> &looseId,
                       const Vec_f &dz, bool sameSign = false) {
+  if (std::abs(tagCharge) != 1 || !std::isfinite(tagPhi))
+    return false;
   const ROOT::Math::PtEtaPhiMVector tag(tagPt, tagEta, tagPhi, muon_mass);
   for (std::size_t i = 0; i < pt.size(); ++i) {
     if (i == tagIdx || !looseId[i])
       continue;
-    if (sameSign ? (charge[i] * tagCharge <= 0) : (charge[i] * tagCharge >= 0))
+    // The refitted tag charge can differ from its KF charge.
+    if (sameSign ? (charge[i] != tagCharge) : (charge[i] + tagCharge != 0))
       continue;
     if (!(pt[i] > 3. && std::abs(eta[i]) < 2.4 &&
-          std::abs(double(dz[i]) - dz[tagIdx]) < 0.2 && std::isfinite(phi[i]) &&
-          std::isfinite(tagPhi) &&
+          std::abs(dz[i] - tagDz) < 0.2 && std::isfinite(phi[i]) &&
           deltaR2(tagEta, tagPhi, eta[i], phi[i]) < 1.))
       continue;
     const ROOT::Math::PtEtaPhiMVector companion(pt[i], eta[i], phi[i], mass[i]);
@@ -128,20 +130,22 @@ struct LowMassDimuonPair {
 template <typename Charge, typename Id>
 LowMassDimuonPair
 lowMassDimuonPair(double tagPt, double tagEta, double tagPhi, int tagCharge,
-                  std::size_t tagIdx, const Vec_f &pt, const Vec_f &eta,
-                  const Vec_f &phi, const Vec_f &mass,
+                  double tagDz, std::size_t tagIdx, const Vec_f &pt,
+                  const Vec_f &eta, const Vec_f &phi, const Vec_f &mass,
                   const RVec<Charge> &charge, const RVec<Id> &looseId,
                   const Vec_f &dz, bool sameSign = false) {
-  const ROOT::Math::PtEtaPhiMVector tag(tagPt, tagEta, tagPhi, muon_mass);
   LowMassDimuonPair best;
+  if (std::abs(tagCharge) != 1 || !std::isfinite(tagPhi))
+    return best;
+  const ROOT::Math::PtEtaPhiMVector tag(tagPt, tagEta, tagPhi, muon_mass);
   for (std::size_t i = 0; i < pt.size(); ++i) {
     if (i == tagIdx || !looseId[i])
       continue;
-    if (sameSign ? (charge[i] * tagCharge <= 0) : (charge[i] * tagCharge >= 0))
+    // The refitted tag charge can differ from its KF charge.
+    if (sameSign ? (charge[i] != tagCharge) : (charge[i] + tagCharge != 0))
       continue;
     if (!(pt[i] > 3. && std::abs(eta[i]) < 2.4 &&
-          std::abs(double(dz[i]) - dz[tagIdx]) < 0.2 && std::isfinite(phi[i]) &&
-          std::isfinite(tagPhi)))
+          std::abs(dz[i] - tagDz) < 0.2 && std::isfinite(phi[i])))
       continue;
     const double dr2 = deltaR2(tagEta, tagPhi, eta[i], phi[i]);
     if (!(dr2 < 1.))
@@ -159,46 +163,47 @@ lowMassDimuonPair(double tagPt, double tagEta, double tagPhi, int tagCharge,
 
 template <typename Charge, typename Id>
 double lowMassDimuonMll(double tagPt, double tagEta, double tagPhi,
-                        int tagCharge, std::size_t tagIdx, const Vec_f &pt,
-                        const Vec_f &eta, const Vec_f &phi, const Vec_f &mass,
-                        const RVec<Charge> &charge, const RVec<Id> &looseId,
-                        const Vec_f &dz, bool sameSign = false) {
-  return lowMassDimuonPair(tagPt, tagEta, tagPhi, tagCharge, tagIdx, pt, eta,
-                           phi, mass, charge, looseId, dz, sameSign)
+                        int tagCharge, double tagDz, std::size_t tagIdx,
+                        const Vec_f &pt, const Vec_f &eta, const Vec_f &phi,
+                        const Vec_f &mass, const RVec<Charge> &charge,
+                        const RVec<Id> &looseId, const Vec_f &dz,
+                        bool sameSign = false) {
+  return lowMassDimuonPair(tagPt, tagEta, tagPhi, tagCharge, tagDz, tagIdx, pt,
+                           eta, phi, mass, charge, looseId, dz, sameSign)
       .mll;
 }
 
 double lowMassDimuonPairMass(double tagPt, double tagEta, double tagPhi,
-                             std::size_t companionIdx, const Vec_f &pt,
-                             const Vec_f &eta, const Vec_f &phi,
-                             const Vec_f &mass) {
+                             double companionPt, double companionEta,
+                             double companionPhi, double companionMass) {
   const ROOT::Math::PtEtaPhiMVector tag(tagPt, tagEta, tagPhi, muon_mass);
-  const ROOT::Math::PtEtaPhiMVector companion(
-      pt[companionIdx], eta[companionIdx], phi[companionIdx],
-      mass[companionIdx]);
+  const ROOT::Math::PtEtaPhiMVector companion(companionPt, companionEta,
+                                              companionPhi, companionMass);
   return (tag + companion).M();
 }
 
 template <typename Charge, typename Id>
 std::pair<double, int>
 lowestMassDimuonPair(double tagPt, double tagEta, double tagPhi, int tagCharge,
-                  std::size_t tagIdx, const Vec_f &pt, const Vec_f &eta,
-                  const Vec_f &phi, const Vec_f &mass,
-                  const RVec<Charge> &charge, const RVec<Id> &looseId,
-                  const Vec_f &dz, bool sameSign = false) {
+                     double tagDz, std::size_t tagIdx, const Vec_f &pt,
+                     const Vec_f &eta, const Vec_f &phi, const Vec_f &mass,
+                     const RVec<Charge> &charge, const RVec<Id> &looseId,
+                     const Vec_f &dz, bool sameSign = false) {
   std::pair<double, int> best{-1., -1};
+  if (std::abs(tagCharge) != 1 || !std::isfinite(tagPhi))
+    return best;
   for (std::size_t i = 0; i < pt.size(); ++i) {
     if (i == tagIdx || !looseId[i])
       continue;
-    if (sameSign ? (charge[i] * tagCharge <= 0) : (charge[i] * tagCharge >= 0))
+    // The refitted tag charge can differ from its KF charge.
+    if (sameSign ? (charge[i] != tagCharge) : (charge[i] + tagCharge != 0))
       continue;
     if (!(pt[i] > 3. && std::abs(eta[i]) < 2.4 &&
-          std::abs(double(dz[i]) - dz[tagIdx]) < 0.2 && std::isfinite(phi[i]) &&
-          std::isfinite(tagPhi) &&
+          std::abs(dz[i] - tagDz) < 0.2 && std::isfinite(phi[i]) &&
           deltaR2(tagEta, tagPhi, eta[i], phi[i]) < 1.))
       continue;
-    const double mll =
-        lowMassDimuonPairMass(tagPt, tagEta, tagPhi, i, pt, eta, phi, mass);
+    const double mll = lowMassDimuonPairMass(tagPt, tagEta, tagPhi, pt[i],
+                                             eta[i], phi[i], mass[i]);
     if (mll >= 0. && mll < 12. && (best.second < 0 || mll < best.first))
       best = {mll, static_cast<int>(i)};
   }
@@ -994,7 +999,8 @@ public:
         }
         const double distance = std::fabs(logGammaRatio - logGammaTargetRatio);
         const double power = logGammaTargetRatio / logGammaRatio;
-        const auto candidate = std::make_pair(power < 0. || power > 1., distance);
+        const auto candidate =
+            std::make_pair(power < 0. || power > 1., distance);
         if (candidate < best) {
           best = candidate;
           widthIdx = j;
