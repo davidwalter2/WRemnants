@@ -1220,6 +1220,12 @@ def build_graph(df, dataset):
         useGlobalOrTrackerVeto=useGlobalOrTrackerVeto,
     )
 
+    # In the measurement the probe must be the surviving veto muon.
+    # The effMC pre-step defines its own loose probe before the veto.
+    if cvhVetoLeak and not args.makeInsituEffMC:
+        df, _ = muon_efficiencies_cvh.define_cvh_veto_leak(df)
+        df = df.Filter("Sum(vetoMuons) == 1", "oneVetoMuonAfterCvhLeak")
+
     # Build the event weight from the veto (probe) muon BEFORE the good-muon
     # selection (mirrors the dilepton histmaker, which builds the muon SF weight
     # from the veto-level muons). For a selected W event the single veto muon
@@ -1408,9 +1414,6 @@ def build_graph(df, dataset):
                     )
                 )
         return results, weightsum
-    if cvhVetoLeak:
-        df, _ = muon_efficiencies_cvh.define_cvh_veto_leak(df)
-        df = df.Filter("Sum(vetoMuons) == 1", "oneVetoMuonAfterCvhLeak")
 
     df = muon_selections.select_good_muons(
         df,
@@ -1737,7 +1740,7 @@ def build_graph(df, dataset):
         df = muon_selections.define_muon_uT_variable(
             df,
             isWorZ,
-            smooth3dsf=args.smooth3dsf,
+            smooth3dsf=makeInsituEff or args.smooth3dsf,
             colNamePrefix="goodMuons",
             addWithTnpMuonVar=useTnpMuonVarForSF,
             isOnium=dataset.group == "Quarkonia",
@@ -1844,6 +1847,14 @@ def build_graph(df, dataset):
             )
             weight_expr += "*weight_pixel_multiplicity"
 
+        if makeInsituEff:
+            # Only prompt muons and their prompt tau descendants receive
+            # in-situ ID, trigger and isolation factors.
+            df = df.Define(
+                "goodMuons_isPrompt0",
+                "(Muon_genPartFlav[goodMuons][0] == 1) || (Muon_genPartFlav[goodMuons][0] == 15)",
+            )
+
         # Iterative in-situ SF (iteration >= 1): fold the post-fit central reweight
         # W(theta_central) into the experimental weight here -- like the reco/tracking
         # SF above -- so it is part of nominal_weight BEFORE
@@ -1865,6 +1876,7 @@ def build_graph(df, dataset):
                     "goodMuons_eta0",
                     "goodMuons_charge0",
                     "goodMuons_tnpUT0",
+                    "goodMuons_isPrompt0",
                     "insituW_cat",
                 ],
             )
@@ -2964,6 +2976,11 @@ def build_graph(df, dataset):
                 axes,
                 [*cols, "nominal_weight_noTopPt"],
             )
+            if makeInsituEff:
+                df = top_corrections.define_top_theory_weights(df, dataset.name)
+                top_corrections.add_top_theory_hists(
+                    results, df, axes, cols, base_name="nominal"
+                )
 
         if (
             not args.noRecoil

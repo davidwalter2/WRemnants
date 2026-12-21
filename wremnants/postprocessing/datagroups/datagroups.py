@@ -271,6 +271,11 @@ class Datagroups(object):
             keep = set(self.groups[group].components[name])
             self.copyGroup(group, name, member_filter=lambda m: m.name in keep)
             self.groups[name].components = None
+            component = self.groups[name]
+            if component.label == styles.process_labels.get(group, group):
+                component.label = styles.process_labels.get(name, component.label)
+            if component.color == styles.process_colors.get(group, "grey"):
+                component.color = styles.process_colors.get(name, component.color)
             self.groups[group].deleteMembers(
                 [m for m in self.groups[group].members if m.name in keep]
             )
