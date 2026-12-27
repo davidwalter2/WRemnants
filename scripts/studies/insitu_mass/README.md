@@ -49,6 +49,13 @@ the output are bin integrals. Do not divide them by the mass width.
 | `failHLT` | `ss_failHLT` | eta, pt, recoUT_quantile, charge, mll |
 | `failID` | `ss_failID` | eta, pt, charge, mll |
 
+All files of one setup must come from histmakers with the same in-situ
+settings (numerical step, fail floor, polynomial windows) and the same
+`INSITU_SF`. The histmakers store these as `insituConfig` in the metadata and
+setupRabbit stops on a mismatch, also for files made before they were stored.
+The default W file is such an old file: rerun the W histmaker and pass its output
+with `INSITU_W`.
+
 The SS setup passes the same Z file to `--insituSSFile`. It integrates
 mass before the SS control-region rebinning and retains the separate
 nonprompt top contribution in failIso and failHLT. The OS/SS transfer

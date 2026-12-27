@@ -2,12 +2,14 @@ import argparse
 
 from rabbit.io_tools import get_fitresult, get_pulls_and_constraints
 from wremnants.production.muon_efficiencies_insitu import (
-    insitu_delta,
     insitu_eff_steps,
     insitu_n_coeff_pt,
     insitu_n_coeff_ut,
     insitu_parameter_labels,
+    insitu_pt_range,
     insitu_step_group,
+    insitu_unit_from_fit,
+    insitu_ut_range,
     load_insitu_central,
 )
 from wremnants.utilities import common
@@ -17,12 +19,12 @@ from wums import logging, output_tools
 # the post-fit values n_hat of the unconstrained in-situ Chebyshev nuisances,
 # and accumulate the central coefficients
 #
-#     theta_central^{n+1}_c = theta_central^n_c + delta * n_hat_c
+#     theta_central^{n+1}_c = theta_central^n_c + unit * n_hat_c
 #
-# (delta = insitu_delta, the variation-step folded into the linearised tensor).
+# (unit = the unit of the fitted nuisances, read from the fit result).
 # The output pkl (a label-keyed theta_central dict) is fed back to the next
 # histmaker run via --insituSFFile, which reweights the MC by the central SF and
-# re-linearises the variations around it. Converged when max|delta*n_hat| -> 0.
+# re-linearises the variations around it. Converged when max|unit*n_hat| -> 0.
 #
 # Iteration 0 has no --prevSFFile (theta_central^0 = 0, == SF = 1).
 
@@ -58,7 +60,8 @@ args = parser.parse_args()
 logger = logging.setup_logger("make_insitu_effSF", 4 if args.debug else 3)
 
 # Post-fit nuisance values n_hat for every in-situ coefficient.
-fitresult = get_fitresult(args.inputFile, result=args.result)
+fitresult, meta = get_fitresult(args.inputFile, result=args.result, meta=True)
+unit = insitu_unit_from_fit(meta, args.prevSFFile)
 labels, pulls, _ = get_pulls_and_constraints(fitresult)
 prefixes = tuple(insitu_step_group.values())  # effInsituID / HLT / Iso
 nhat = {
@@ -93,23 +96,21 @@ prev_arr = load_insitu_central(
     args.prevSFFile, n_eta, insitu_n_coeff_pt, insitu_n_coeff_ut
 )
 prev = dict(zip(expected, prev_arr))
-theta_new = {lbl: prev[lbl] + insitu_delta * nhat[lbl] for lbl in expected}
+theta_new = {lbl: prev[lbl] + unit * nhat[lbl] for lbl in expected}
 
-# Convergence report: the per-iteration step is delta*n_hat; converged at ~0.
-logger.info(f"In-situ SF iteration step (delta*n_hat), {n_sf} coeffs, eta={n_eta}:")
+# Convergence report: the per-iteration step is unit*n_hat; converged at ~0.
+logger.info(f"In-situ SF iteration step (unit*n_hat), {n_sf} coeffs, eta={n_eta}:")
 overall = 0.0
 for step, grp in insitu_step_group.items():
-    steps_delta = [
-        abs(insitu_delta * nhat[lbl]) for lbl in expected if lbl.startswith(grp)
-    ]
+    steps_delta = [abs(unit * nhat[lbl]) for lbl in expected if lbl.startswith(grp)]
     smax = max(steps_delta) if steps_delta else 0.0
     smean = (sum(steps_delta) / len(steps_delta)) if steps_delta else 0.0
     overall = max(overall, smax)
     logger.info(
-        f"  {step:8s}: max|delta*n_hat|={smax:.4g}  mean={smean:.4g}  "
+        f"  {step:8s}: max|unit*n_hat|={smax:.4g}  mean={smean:.4g}  "
         f"({sum(s > 1e-3 for s in steps_delta)} coeffs > 1e-3)"
     )
-logger.info(f"  overall  : max|delta*n_hat|={overall:.4g}  (converged when ~0)")
+logger.info(f"  overall  : max|unit*n_hat|={overall:.4g}  (converged when ~0)")
 
 filename = "insitu_effSF"
 if args.postfix:
@@ -118,7 +119,9 @@ outfile = f"{args.outpath}/{filename}.pkl.lz4"
 
 output_dict = {
     "theta_central": theta_new,
-    "delta": insitu_delta,
+    "unit": unit,
+    "pt_range": insitu_pt_range,
+    "ut_range": insitu_ut_range,
     "steps": insitu_eff_steps,
     "n_eta": n_eta,
 }

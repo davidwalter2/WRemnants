@@ -1,5 +1,8 @@
+import hashlib
+import os
 import pickle
 
+import h5py
 import hist
 import lz4.frame
 import numpy as np
@@ -8,7 +11,7 @@ import ROOT
 import narf
 from wremnants.production.muon_efficiencies_smooth import cloneAxis
 from wremnants.utilities import common
-from wums import logging
+from wums import ioutils, logging
 
 logger = logging.child_logger(__name__)
 
@@ -47,24 +50,27 @@ insitu_ut_range = (-30.0, 100.0)
 # tails because the Z-pT distribution makes |uT| > 20 GeV rare -> avoid empty
 # bins in the high-|uT| corners.
 insitu_ut_edges = [-30, -10, -5, 0, 5, 10, 20, 40, 100]
-# variation step folded into the stored response (units of the unconstrained
-# nuisance: theta_c = delta * n_c). Under the logit parameterisation the
-# per-leg derivatives are bounded in [-1,1], so delta only sets the nuisance
-# units (the physics is delta-independent for unconstrained coefficients).
-insitu_delta = 0.01
-# effMC is clamped to (0, effMC_max] so that 1-e > 0 (the fail denominator
-# D = e*expS + (1-e) stays positive) and to absorb e >= 1 low-stats MC bins.
-# 0.9999 sits above the largest genuine effMC (idip peaks at ~0.99976), so no
-# real efficiency is clamped while e >= 1 fluctuations still are.
+# Numerical step of the stored response, exp(delta * dlnW/dtheta_c). A template
+# bin averages it over events, and the fail derivatives reach O(1e4), so delta
+# must be tiny for the log of that average to be linear: 1e-6 keeps the error
+# below ~1e-3 (ID, SF = 1), 1e-2 was off by O(1) in the worst bins. The rounding
+# error of the double-precision templates is O(1e-7) relative to the response.
+insitu_delta = 1e-6
+# Unit of the fit parameters: theta_c = theta_central_c + insitu_unit * n_c.
+# Independent of insitu_delta; the fit input rescales the stored response by
+# insitu_unit / delta.
+insitu_unit = 0.01
+# effMC is clamped to (0, effMC_max] so that 1-e > 0 and to absorb e >= 1
+# low-stats MC bins. 0.9999 sits above the largest genuine effMC (idip peaks at
+# ~0.99976), so no real efficiency is clamped while e >= 1 fluctuations still are.
 insitu_effMC_max = 0.9999
 # The coefficients are unconstrained, so the fit can leave the physical region
-# where little data constrains it (the corners of the pt/ut window), giving an
-# implied data efficiency eMC*(1+P) >= 1 and hence a negative fail probability.
-# Feeding such a point back as the iterative linearisation point used to make
-# the helper throw mid-event-loop; 1+P is now capped so eMC*(1+P) <=
-# insitu_effData_max. This guards the linearisation point only -- it is not a
-# constraint on the fit, which still needs a bounded parameterisation.
-insitu_effData_max = 0.9999
+# where little data constrains it (the corners of the pt/ut window), implying a
+# data efficiency eMC*SF >= 1. At the linearisation point SF is capped so that the
+# fail factor (1-eMC*SF)/(1-eMC) stays >= insitu_fail_floor, in the pass and the
+# fail weights alike. Same value as the default failFloor of rabbit's
+# InSituEfficiencyBound penalty, which constrains the fit itself.
+insitu_fail_floor = 0.05
 # name of the auxiliary bundle carrying the efficiency grid for rabbit's
 # InSituEfficiencyBound penalty; must match rabbit.regularization.insitu.AUX_NAME
 INSITU_BOUND_AUX_NAME = "insitu_efficiency_bound"
@@ -316,6 +322,9 @@ def load_insitu_central(
     label<->flat-index mapping round-trips through insitu_parameter_labels() on
     both write and read, robust against eta-binning / ordering changes. Both
     the histmaker and the producer import this loader (single source of truth).
+
+    The coefficients only have a meaning together with the Chebyshev windows, so
+    files that record other windows are refused (older files record none).
     """
     labels = insitu_parameter_labels(n_eta, n_coeff_pt, n_coeff_ut)
     if sf_file is None:
@@ -327,6 +336,12 @@ def load_insitu_central(
         for k, v in payload.items()
         if k not in ("meta_data", "file_meta_data", "meta_info")
     )
+    for key, window in (("pt_range", insitu_pt_range), ("ut_range", insitu_ut_range)):
+        if tuple(content.get(key, window)) != window:
+            raise ValueError(
+                f"{sf_file} was made with {key} {content[key]}, not {window}: "
+                "its coefficients describe different polynomials"
+            )
     theta = content["theta_central"]
     assert isinstance(
         theta, dict
@@ -442,6 +457,12 @@ def _insitu_cell_blocks(effMC, n_eta, n_coeff_pt, n_coeff_ut, include_edges=True
                 yield step, offset, basis_full, eff
 
 
+def insitu_sf_cap(eff, fail_floor=insitu_fail_floor):
+    """Largest scale factor that keeps the fail factor (1-e*SF)/(1-e) at or above
+    ``fail_floor``; mirrors sf_capped of the C++ helper."""
+    return (1.0 - fail_floor * (1.0 - eff)) / eff
+
+
 def report_capped_cells(
     effMC,
     theta_central,
@@ -449,48 +470,39 @@ def report_capped_cells(
     n_coeff_pt=insitu_n_coeff_pt,
     n_coeff_ut=insitu_n_coeff_ut,
     effMC_max=insitu_effMC_max,
-    effData_max=insitu_effData_max,
+    fail_floor=insitu_fail_floor,
 ):
-    """Log the effMC cells where the linearisation point leaves the physical
-    region, i.e. where the fitted eMC*(1+P) exceeds ``effData_max`` and the
-    helper caps 1+P back onto the boundary.
+    """Log the effMC cells (bin centres and window edges) where the helper caps
+    the scale factor of the linearisation point, and return their number.
 
     Capping silently would hide a fit that has walked outside the physical
-    region -- which is exactly what the unconstrained coefficients do in the
-    corners of the pt/ut window -- so the count and the smallest resulting fail
-    factor are reported per step. A large count, or a fail factor near zero,
-    means the SFs should not be trusted there.
-
-    Mirrors the C++ ``fpass_capped`` on the effMC bin centres; returns the total
-    number of capped cells.
+    region, which the unconstrained coefficients do in the corners of the pt/ut
+    window. The SFs should not be trusted in the reported cells.
     """
     theta = np.asarray(theta_central, dtype=float)
-    per_step = {}
+    per_step = {step: [0, 1.0] for step in insitu_eff_steps}
     for step, offset, basis, eff in _insitu_cell_blocks(
         effMC, n_eta, n_coeff_pt, n_coeff_ut
     ):
-        pol = basis @ theta[offset : offset + basis.shape[-1]]
+        sf = 1.0 + basis @ theta[offset : offset + basis.shape[-1]]
         live = eff > 0.0
-        eff = np.where(eff > effMC_max, effMC_max, eff)
-        capped = live & (eff * (1.0 + pol) > effData_max)
-        n_capped, worst = per_step.get(step, (0, 1.0))
+        eff, sf = np.minimum(eff[live], effMC_max), sf[live]
+        capped = sf > insitu_sf_cap(eff, fail_floor)
         if capped.any():
-            fail = (1.0 - effData_max) / (1.0 - eff[capped])
-            worst = min(worst, float(fail.min()))
-        per_step[step] = (n_capped + int(capped.sum()), worst)
+            fail = (1.0 - eff * sf)[capped] / (1.0 - eff[capped])
+            per_step[step][0] += int(capped.sum())
+            per_step[step][1] = min(per_step[step][1], float(fail.min()))
 
-    total = 0
-    for step in insitu_eff_steps:
-        n_capped, worst = per_step.get(step, (0, 1.0))
-        total += n_capped
+    for step, (n_capped, worst) in per_step.items():
         if n_capped:
             logger.warning(
-                f"In-situ {step}: capped {n_capped} effMC cells where the "
-                f"linearisation point implies a data efficiency above "
-                f"{effData_max} (smallest resulting fail factor {worst:.3g})"
+                f"In-situ {step}: capped the scale factor in {n_capped} effMC cells "
+                f"to keep the fail factor >= {fail_floor} (smallest without the cap "
+                f"{worst:.3g})"
             )
+    total = sum(n for n, _ in per_step.values())
     if total == 0:
-        logger.info("In-situ linearisation point is physical in every effMC cell")
+        logger.info("In-situ linearisation point is below the cap in every effMC cell")
     return total
 
 
@@ -500,7 +512,8 @@ def build_insitu_bound_aux(
     n_coeff_pt=insitu_n_coeff_pt,
     n_coeff_ut=insitu_n_coeff_ut,
     effMC_max=insitu_effMC_max,
-    delta=insitu_delta,
+    fail_floor=insitu_fail_floor,
+    unit=insitu_unit,
     include_edges=True,
     theta_central=None,
 ):
@@ -515,10 +528,7 @@ def build_insitu_bound_aux(
     back where ``u`` approaches 1, so the fit is discouraged from leaving the
     region where the fail probability is positive.
 
-    ``coeff_scale`` is ``insitu_delta``: the helper folds the variation step
-    into the stored response (``exp(delta * dlnW/dtheta_c)``), so the fitted
-    nuisance ``n_c`` and the polynomial coefficient differ by that factor. Using
-    the nuisance directly evaluates the polynomial 100x too large.
+    ``coeff_scale`` is ``insitu_unit``, the unit of the fitted nuisances ``n_c``.
 
     Empty effMC cells are dropped (they carry no constraint) and blocks
     narrower than the widest one -- idip, which has no ut dependence -- are zero
@@ -548,31 +558,26 @@ def build_insitu_bound_aux(
         # P(theta_central) at this cell. Zero on iteration 0; afterwards the
         # histmaker has already reweighted the MC by 1+P(theta_central), so
         # the total scale factor the fit realises is
-        #     1 + P(theta_central) + delta*P(n),
-        # not 1 + delta*P(n). Without this the bound is imposed at the wrong
+        #     1 + P(theta_central) + unit*P(n),
+        # not 1 + unit*P(n). Without this the bound is imposed at the wrong
         # point -- by up to 15% where the accumulated correction is largest.
         if theta_central is None:
             offsets.append(np.zeros(rows.shape[0]))
         else:
             th = np.asarray(theta_central, dtype=np.float64)
             pol = (rows * th[idx]).sum(-1)
-            # Cap exactly as fpass_capped does in the helper: the
-            # histmaker applied min(1+P, effData_max/eMC), so where
-            # theta_central is unphysical the MC was reweighted by the
-            # CAPPED factor. Storing the uncapped P makes the bound
-            # disagree with the histograms about where theta=0 is, and the
-            # fit then starts in a region the model does not represent.
-            # With the external T&P scale factors that left 130 cells at
-            # u>=1 and the fit stalled with a negative fail probability.
+            # Cap as the helper does: where theta_central is beyond the cap the
+            # MC was reweighted by the CAPPED factor, so the uncapped P would make
+            # the bound disagree with the histograms about where n=0 is.
             e = np.minimum(eff[live], effMC_max)
-            offsets.append(np.minimum(1.0 + pol, effMC_max / e) - 1.0)
+            offsets.append(np.minimum(1.0 + pol, insitu_sf_cap(e, fail_floor)) - 1.0)
 
     out = {
         "effmc": np.concatenate(effmc).astype(np.float64),
         "basis": np.concatenate(basis_rows).astype(np.float64),
         "coeff_index": np.concatenate(index_rows).astype(np.int64),
         "offset": np.concatenate(offsets).astype(np.float64),
-        "coeff_scale": np.array([delta], dtype=np.float64),
+        "coeff_scale": np.array([unit], dtype=np.float64),
         "labels": labels,
     }
     logger.info(
@@ -628,7 +633,7 @@ def make_muon_insitu_efficiency_helper(
     n_coeff_ut=insitu_n_coeff_ut,
     delta=insitu_delta,
     effMC_max=insitu_effMC_max,
-    effData_max=insitu_effData_max,
+    fail_floor=insitu_fail_floor,
     single_leg=False,
     central_sf_file=None,
 ):
@@ -648,9 +653,8 @@ def make_muon_insitu_efficiency_helper(
 
     ``single_leg=True`` selects the W single-muon helpers (no tag leg); the
     default two-leg helpers are used for the Z dilepton tag-and-probe topology.
-    A single effMC triplet is used (the passing SF is 1+P and is MC-free, so the
-    always-passing dilepton tag leg needs no effMC; effMC enters only the fail
-    factor). Each analysis passes its own effMC: W for the single-muon
+    A single effMC triplet is used, for the fail factor and the cap of the scale
+    factor (``fail_floor``). Each analysis passes its own effMC: W for the single-muon
     histmaker, Z tag-and-probe for the dilepton.
     ``central_sf_file`` is the accumulated theta_central pkl (None -> zeros, i.e.
     iteration 0, SF = 1, == previous behaviour with W(theta)=1 and the gradient
@@ -676,7 +680,7 @@ def make_muon_insitu_efficiency_helper(
             n_coeff_pt,
             n_coeff_ut,
             effMC_max,
-            effData_max,
+            fail_floor,
         )
     theta_vec = ROOT.std.vector("double")(theta_central)
 
@@ -697,7 +701,7 @@ def make_muon_insitu_efficiency_helper(
             insitu_ut_range[1],
             delta,
             effMC_max,
-            effData_max,
+            fail_floor,
             theta_vec,
         )
 
@@ -734,6 +738,124 @@ def make_muon_insitu_efficiency_helper(
         f"central theta {'from ' + central_sf_file if central_sf_file else '= 0'}"
     )
     return helper, central_helper, labels
+
+
+# everything that must agree between histograms sharing the in-situ parameters
+insitu_settings = {
+    "delta": insitu_delta,
+    "fail_floor": insitu_fail_floor,
+    "effMC_max": insitu_effMC_max,
+    "pt_range": insitu_pt_range,
+    "ut_range": insitu_ut_range,
+    "n_coeff_pt": insitu_n_coeff_pt,
+    "n_coeff_ut": insitu_n_coeff_ut,
+}
+
+
+def _sha256(path):
+    if path is None:
+        return None
+    with open(path, "rb") as fin:
+        return hashlib.sha256(fin.read()).hexdigest()
+
+
+def make_insitu_config(effMC_file, sf_file):
+    """Settings and input files that define the stored in-situ variations. The
+    histmakers keep it in args.insituConfig, i.e. in the metadata of their output,
+    so that later steps can check what they combine. Files are identified by their
+    content, which survives moving or copying them."""
+    return {
+        **insitu_settings,
+        "effMC_file": os.path.abspath(effMC_file),
+        "effMC_sha256": _sha256(effMC_file),
+        "sf_file": os.path.abspath(sf_file) if sf_file else None,
+        "sf_sha256": _sha256(sf_file),
+    }
+
+
+def check_insitu_inputs(files, effMC_files=None, sf_file=None):
+    """Check that histmaker outputs can share the in-situ parameters in one fit,
+    with settings equal to those of this code, and that the files given for the
+    fit are the ones the histmakers used. Returns the common configuration."""
+    configs = {}
+    for path in dict.fromkeys(files):
+        with h5py.File(path, "r") as fin:
+            meta_args = ioutils.pickle_load_h5py(fin["meta_info"])["args"]
+        if meta_args.get("insituConfig") is None:
+            raise ValueError(
+                f"{path} does not record its in-situ settings (insituConfig): it was "
+                "made without --insituEffMCFile or before they were stored. Rerun "
+                "the histmaker."
+            )
+        configs[path] = meta_args["insituConfig"]
+    ref_path, ref = next(iter(configs.items()))
+
+    # the settings are global constants, the histograms must have been made with
+    # the current ones; the effMC differs between the W and the Z on purpose
+    for path, config in configs.items():
+        for key, value in insitu_settings.items():
+            if config[key] != value:
+                raise ValueError(
+                    f"In-situ setting {key} is {config[key]} in {path}, but {value} "
+                    "in this code"
+                )
+        if config["sf_sha256"] != ref["sf_sha256"]:
+            raise ValueError(
+                "The in-situ inputs use different central scale factors: "
+                f"{ref['sf_file']} in {ref_path}, {config['sf_file']} in {path}"
+            )
+
+    if effMC_files is not None:
+        given = {_sha256(f): f for f in effMC_files}
+        used = {c["effMC_sha256"]: c["effMC_file"] for c in configs.values()}
+        if set(given) != set(used):
+            raise ValueError(
+                f"--insituEffMCFile {sorted(given.values())} does not match the "
+                f"efficiencies used by the histmakers, {sorted(used.values())}"
+            )
+    # the bound (effMC_files) needs the scale factors of the histograms
+    if (sf_file is not None or effMC_files is not None) and (
+        _sha256(sf_file) != ref["sf_sha256"]
+    ):
+        raise ValueError(
+            f"--insituSFFile {sf_file} does not match the central scale factors used "
+            f"by the histmakers, {ref['sf_file']}"
+        )
+    return {
+        **insitu_settings,
+        "unit": insitu_unit,
+        "sf_file": ref["sf_file"],
+        "sf_sha256": ref["sf_sha256"],
+        "effMC_files": sorted({c["effMC_file"] for c in configs.values()}),
+    }
+
+
+def insitu_unit_from_fit(meta, prev_sf_file):
+    """Unit of the fitted nuisances, from the metadata of a fit result, after
+    checking that ``prev_sf_file`` holds the central scale factors the fit was
+    linearised around.
+
+    Fits from before the configuration was stored used a unit of 0.01; for them
+    only the file name given to setupRabbit.py can be compared.
+    """
+    meta_input = meta["meta_info_input"]
+    config = meta_input.get("insitu_config")
+    if config is not None:
+        used, unit = config["sf_file"], config["unit"]
+        matches = _sha256(prev_sf_file) == config["sf_sha256"]
+    else:
+        used, unit = meta_input["meta_info"]["args"].get("insituSFFile"), 0.01
+        matches = os.path.basename(prev_sf_file or "") == os.path.basename(used or "")
+        logger.warning(
+            "The fit result does not record its in-situ settings, assume a unit of "
+            f"{unit} and compare only the name of the previous scale factor file"
+        )
+    if not matches:
+        raise ValueError(
+            f"--prevSFFile {prev_sf_file} does not match the central scale factors "
+            f"the fit was linearised around, {used}"
+        )
+    return unit
 
 
 def setup_muon_insitu_helpers(

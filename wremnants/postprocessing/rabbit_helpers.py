@@ -8,6 +8,7 @@ from wremnants.production.muon_efficiencies_insitu import (
     insitu_n_coeff_ut,
     insitu_parameter_labels,
     insitu_step_group,
+    insitu_unit,
 )
 from wremnants.utilities import common, theory_utils
 from wums import boostHistHelpers as hh
@@ -23,11 +24,15 @@ def add_muon_insitu_efficiency_systs(datagroups, inputBaseName, passSystToFakes=
     The histmaker writes a syst histogram ``<inputBaseName>_muonInsituEff`` per
     category whose last axis ``insituEffParm`` enumerates the (step, eta,
     [charge], coeff) coefficients (flat Integer axis). We relabel it to a
-    StrCategory of the coefficient names so each of the ~768 bins becomes one
+    StrCategory of the coefficient names so each of the bins becomes one
     independent nuisance. The names are channel independent on purpose, so
     rabbit pools identically-named nuisances across the 4 category channels —
     this realises the cross-category in-situ constraint.
+
+    The stored response is that of a tiny numerical step delta; it is scaled such
+    that one unit of the nuisance is insitu_unit in the coefficient.
     """
+    delta = datagroups.args_from_metadata("insituConfig")["delta"]
     histname = common.hist_name(inputBaseName, syst="muonInsituEff")
 
     def relabel(h):
@@ -67,7 +72,7 @@ def add_muon_insitu_efficiency_systs(datagroups, inputBaseName, passSystToFakes=
         noi=False,
         noConstraint=True,
         mirror=True,
-        scale=1,
+        scale=insitu_unit / delta,
         systAxes=["insituEffParm"],
         passToFakes=passSystToFakes,
         groups=[

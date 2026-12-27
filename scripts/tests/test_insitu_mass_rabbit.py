@@ -15,7 +15,10 @@ import tensorflow as tf
 
 from rabbit.param_models import helpers
 from wremnants.production import insitu_mass
-from wremnants.production.muon_efficiencies_insitu import insitu_pt_edges
+from wremnants.production.muon_efficiencies_insitu import (
+    insitu_pt_edges,
+    insitu_settings,
+)
 from wums import ioutils
 
 MODEL = "wremnants.postprocessing.insitu_mass.InsituMassModel"
@@ -41,6 +44,13 @@ def write_toy(path):
                 insituMassBins=mass.edges.tolist(),
                 insituPromptOnlyFails=True,
                 dileptonSameSign=None,
+                insituConfig=dict(
+                    insitu_settings,
+                    effMC_file="toy",
+                    effMC_sha256="toy",
+                    sf_file=None,
+                    sf_sha256=None,
+                ),
             ),
         )
         ioutils.pickle_dump_h5py("meta_info", meta, f)

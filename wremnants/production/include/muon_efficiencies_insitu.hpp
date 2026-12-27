@@ -1,6 +1,7 @@
 #ifndef WREMNANTS_MUON_EFFICIENCIES_INSITU_H
 #define WREMNANTS_MUON_EFFICIENCIES_INSITU_H
 
+#include <algorithm>
 #include <array>
 #include <boost/histogram/axis.hpp>
 #include <cmath>
@@ -27,38 +28,32 @@ namespace wrem {
 //
 // LINEAR parameterisation: the data/MC scale factor of a PASSING leg is the
 // Chebyshev polynomial directly,
-//   f_pass = 1 + P_X,
-// UNRESTRICTED (P may push the implied data efficiency outside [0,1]). This
-// makes the passing-leg weight independent of the MC efficiency, so the fitted
-// coefficients are a pure data/MC ratio that transfers across analyses. With
-// the MC efficiency eMC = effMC_X(pt,eta,q[,ut]) (clamped to (0, effMC_max] so
-// 1-eMC > 0), the implied data efficiency is eMC*(1+P) and a FAILING leg
-// contributes the ratio of fail efficiencies
-//   f_fail = (1 - eMC*(1+P)) / (1 - eMC).
-// 1+P is capped so that eMC*(1+P) <= effData_max < 1 (see fpass_capped): the
-// unconstrained coefficients can otherwise put the linearisation point outside
-// the physical region, where the fail probability would go negative.
-// effMC therefore enters ONLY the fail factor: each histmaker uses its own MC
-// (W effMC for the single-muon analysis, Z tag-and-probe effMC for the
-// dilepton). The dilepton tag leg always passes idip & trigger, so its weight
-// (1+P_idip)(1+P_trig) is MC-free -- there is a single effMC triplet, the
-// probe's. At theta = 0: f_pass = f_fail = 1 -> nominal unchanged.
-//
-// NO safety net: where the data efficiency reaches/exceeds 1
-// (1 - eMC*(1+P) <= 0) or 1 + P <= 0, the helper THROWS (the run aborts) rather
-// than clamping -- a deliberate probe of whether the data are precise enough to
-// keep P inside the physical region. The old logit form bounded eps in (0,1)
-// and avoided this singularity at the cost of an eMC-dependent f_pass.
+//   f_pass = SF = 1 + P_X.
+// With the MC efficiency eMC = effMC_X(pt,eta,q[,ut]) (clamped to
+// (0, effMC_max] so 1-eMC > 0), the implied data efficiency is eMC*SF and a
+// FAILING leg contributes the ratio of fail efficiencies
+//   f_fail = (1 - eMC*SF) / (1 - eMC).
+// The coefficients are unconstrained, so the fit can reach eMC*SF >= 1, a
+// negative fail probability, where little data constrains it. SF is therefore
+// capped such that f_fail >= failFloor (see sf_capped). The cap acts on the
+// pass and the fail factor alike, so eMC*f_pass + (1-eMC)*f_fail = 1
+// everywhere. Below the cap the passing-leg weight does not depend on the MC
+// efficiency: the coefficients are a pure data/MC ratio that transfers across
+// analyses, and each histmaker uses its own effMC (W effMC for the single-muon
+// analysis, Z tag-and-probe effMC for the dilepton). At theta = 0: f_pass =
+// f_fail = 1. 1 + P <= 0 throws.
 //
 // rabbit treats every output-tensor bin as an independent linearised
 // (log-normal) nuisance around the nominal. We store per coefficient the
 // analytic first-order response:
 //   res(c) = w_nom * exp( delta * d lnW / d theta_c )
-// with, per step, d ln f / d theta_c = basis_c / (1+P) (pass) or
-// -eMC*basis_c / (1 - eMC*(1+P)) (fail), basis_c = T_k(x_pt) [* T_m(x_ut)].
-// The fail derivative ~ eMC/(1-eMC) grows at high efficiency (no longer bounded
-// by the old |d ln f / d s| <= 1), so delta may need retuning. Coefficients are
-// unconstrained, so delta only sets nuisance units (theta_c = delta * n_c).
+// with, per step, d ln f / d theta_c = basis_c / SF (pass) or
+// -eMC*basis_c / (1 - eMC*SF) (fail), basis_c = T_k(x_pt) [* T_m(x_ut)].
+// The fail derivative reaches eMC/((1-eMC)*failFloor), O(1e4), and the template
+// of a bin averages exp(delta * derivative) over its events. delta is therefore
+// a numerical step that has to be tiny for the log of that average to be linear
+// in delta. It does not set the units of the fit parameters: the fit input
+// rescales the response to insitu_unit (muon_efficiencies_insitu.py).
 //
 // category: 0 = nominal, 1 = failIso, 2 = failHLT, 3 = failID.
 //
@@ -95,20 +90,18 @@ public:
   // linearised, and the MC reweighted (via central_weight), around
   // f_pass = 1 + P(theta_central).
   //
-  // A single effMC triplet (the probe's): it enters only the fail factor, and
-  // the dilepton tag leg always passes (its weight 1+P is MC-free), so no
-  // separate tag-side effMC is needed.
+  // A single effMC triplet: it enters the fail factor of the probe and, for
+  // both legs, the cap of the scale factor.
   muon_insitu_efficiency_helper_base(
       HIST_IDIP &&effMC_idip, HIST_TRIG &&effMC_trig, HIST_ISO &&effMC_iso,
       double ptmin, double ptmax, double utmin, double utmax,
-      double delta = 0.01, double effMC_max = 0.9999,
-      double effData_max = 0.9999,
+      double delta = 1e-6, double effMC_max = 0.9999, double fail_floor = 0.05,
       const std::vector<double> &theta_central = {})
       : effMC_idip_(std::make_shared<const HIST_IDIP>(std::move(effMC_idip))),
         effMC_trig_(std::make_shared<const HIST_TRIG>(std::move(effMC_trig))),
         effMC_iso_(std::make_shared<const HIST_ISO>(std::move(effMC_iso))),
         ptmin_(ptmin), ptmax_(ptmax), utmin_(utmin), utmax_(utmax),
-        delta_(delta), effMC_max_(effMC_max), effData_max_(effData_max) {
+        delta_(delta), effMC_max_(effMC_max), fail_floor_(fail_floor) {
     if (theta_central.empty()) {
       theta_central_.fill(0.0);
     } else {
@@ -138,8 +131,7 @@ protected:
     std::array<double, NSF> grad;
     grad.fill(0.0);
 
-    // tag leg always passes idip and trigger (two-leg topology only); the
-    // passing factor 1+P is MC-free, so no effMC is read for it
+    // tag leg always passes idip and trigger (two-leg topology only)
     if constexpr (WithTag) {
       if (tag_is_prompt) {
         accumulate(grad, tag_pt, tag_eta, tag_charge, tag_ut, IDIP, true);
@@ -253,9 +245,8 @@ protected:
     Pval = s;
   }
 
-  // effMC lookup for the probe leg; returns e clamped to (0, effMC_max_], or
-  // 0.0 to signal "empty effMC -> skip this step". Only the fail factor reads
-  // effMC.
+  // effMC lookup; returns e clamped to (0, effMC_max_], or 0.0 to signal an
+  // empty effMC cell (no fail factor and no cap).
   double lookup_effMC(Step step, float pt, float eta, int charge,
                       float ut) const {
     double e = 0.0;
@@ -283,50 +274,46 @@ protected:
     return e;
   }
 
-  // Passing factor at the linearisation point, capped so the implied data
-  // efficiency eMC*(1+P) stays <= effData_max_ < 1.
-  //
-  // The coefficients are unconstrained, so nothing stops the fit from leaving
-  // the physical region where little data constrains it -- the corners of the
-  // pt/ut window. A point with eMC*(1+P) >= 1 means a negative fail
-  // probability: the fail factor's numerator 1 - eMC*(1+P) turns negative.
-  // Capping projects such a point back onto the physical boundary so it can
-  // still be used to linearise around. Value and derivative are both taken at
-  // the capped point, so accumulate and central_factor stay consistent.
-  //
-  // This guards the linearisation point only; it does not constrain the fit,
-  // which can still walk outside and needs a bounded parameterisation to stop
-  // it at the source.
-  double fpass_capped(double e, double Pval) const {
-    const double fp = 1.0 + Pval;
-    const double fp_max = effData_max_ / e;
-    return fp < fp_max ? fp : fp_max;
+  // Scale factor at the linearisation point, capped so that the fail factor
+  // (1 - e*SF)/(1 - e) stays >= fail_floor_. Pass and fail factors and their
+  // derivatives are all taken at this value, which conserves pass + fail.
+  // This guards the linearisation point only, it does not constrain the fit:
+  // that is the InSituEfficiencyBound penalty of rabbit.
+  double sf_capped(double e, double Pval) const {
+    const double sf = 1.0 + Pval;
+    if (e <= 0.0)
+      return sf;
+    return std::min(sf, (1.0 - fail_floor_ * (1.0 - e)) / e);
+  }
+
+  // Scale factor and MC efficiency of one leg/step. The cap is >= 1, so a
+  // passing leg needs the effMC only for P > 0.
+  double eval_sf(float pt, float eta, int charge, float ut, Step step,
+                 bool pass, double Pval, double &e) const {
+    if (1.0 + Pval <= 0.0)
+      throw_unphysical(step, pt, eta, Pval);
+    e = (!pass || Pval > 0.0) ? lookup_effMC(step, pt, eta, charge, ut) : 0.0;
+    return sf_capped(e, Pval);
   }
 
   // Accumulate the linearised gradient dlnW/dtheta_c at theta_central for one
-  // leg/step. With basis_c = T_k(x_pt) [* T_m(x_ut)] and P = P(theta_central):
-  //   pass: d ln(1+P)/dtheta_c               = basis_c / (1+P)   (MC-free)
-  //   fail: d ln[(1-eMC(1+P))/(1-eMC)]/dt_c  = -eMC*basis_c / (1 - eMC*(1+P))
-  // Throws if 1+P <= 0; an implied data efficiency eMC*(1+P) >= 1 is capped
-  // back onto the physical boundary by fpass_capped rather than thrown on.
+  // leg/step. With basis_c = T_k(x_pt) [* T_m(x_ut)]:
+  //   pass: d ln(SF)/dtheta_c               =  basis_c / SF
+  //   fail: d ln[(1-eMC*SF)/(1-eMC)]/dt_c   = -eMC*basis_c / (1 - eMC*SF)
   void accumulate(std::array<double, NSF> &grad, float pt, float eta,
                   int charge, float ut, Step step, bool pass) const {
-    double basis[NCoeff2D], Pval;
+    double basis[NCoeff2D], Pval, e;
     int ncoef, off;
     eval_leg(pt, eta, charge, ut, step, basis, ncoef, off, Pval);
+    const double sf = eval_sf(pt, eta, charge, ut, step, pass, Pval, e);
 
     double dfac;
     if (pass) {
-      const double fp = 1.0 + Pval;
-      if (fp <= 0.0)
-        throw_unphysical(step, pt, eta, /*e=*/0.0, Pval, true);
-      dfac = 1.0 / fp; // independent of effMC
+      dfac = 1.0 / sf;
     } else {
-      const double e = lookup_effMC(step, pt, eta, charge, ut);
       if (e <= 0.0)
         return; // empty effMC -> no variation for this step
-      const double den = 1.0 - e * fpass_capped(e, Pval);
-      dfac = -e / den;
+      dfac = -e / (1.0 - e * sf);
     }
 
     for (int j = 0; j < ncoef; ++j)
@@ -334,25 +321,19 @@ protected:
   }
 
   // Central per-leg/step factor f_X(theta_central):
-  //   f_pass = 1 + P   (MC-free),   f_fail = (1 - eMC*(1+P)) / (1 - eMC).
-  // Equals 1 at theta_central = 0. 1+P is capped by fpass_capped so the fail
-  // numerator stays positive; 1+P <= 0 still throws.
+  //   f_pass = SF,   f_fail = (1 - eMC*SF) / (1 - eMC).
+  // Equals 1 at theta_central = 0.
   double central_factor(float pt, float eta, int charge, float ut, Step step,
                         bool pass) const {
-    double basis[NCoeff2D], Pval;
+    double basis[NCoeff2D], Pval, e;
     int ncoef, off;
     eval_leg(pt, eta, charge, ut, step, basis, ncoef, off, Pval);
-    if (pass) {
-      const double fp = 1.0 + Pval;
-      if (fp <= 0.0)
-        throw_unphysical(step, pt, eta, /*e=*/0.0, Pval, true);
-      return fp;
-    }
-    const double e = lookup_effMC(step, pt, eta, charge, ut);
+    const double sf = eval_sf(pt, eta, charge, ut, step, pass, Pval, e);
+    if (pass)
+      return sf;
     if (e <= 0.0)
       return 1.0; // empty effMC -> no reweight
-    const double den = 1.0 - e * fpass_capped(e, Pval);
-    return den / (1.0 - e);
+    return (1.0 - e * sf) / (1.0 - e);
   }
 
   // Central MC reweight W(theta_central) = product of per-leg/step factors over
@@ -366,7 +347,7 @@ protected:
     double W = 1.0;
     if constexpr (WithTag) {
       if (tag_is_prompt) {
-        // tag leg always passes: weight 1+P, MC-free
+        // tag leg always passes
         W *= central_factor(tag_pt, tag_eta, tag_charge, tag_ut, IDIP, true);
         W *= central_factor(tag_pt, tag_eta, tag_charge, tag_ut, TRIG, true);
       }
@@ -410,17 +391,14 @@ protected:
 
   // Fail-loudly on an unphysical linearisation point. Builds an informative
   // message and throws; never returns.
-  [[noreturn]] void throw_unphysical(Step step, float pt, float eta, double e,
-                                     double Pval, bool pass) const {
+  [[noreturn]] void throw_unphysical(Step step, float pt, float eta,
+                                     double Pval) const {
     const char *sname = (step == IDIP)   ? "idip"
                         : (step == TRIG) ? "trigger"
                                          : "iso";
     std::ostringstream os;
-    os << "muon_insitu_efficiency: unphysical " << (pass ? "pass" : "fail")
-       << " factor for step " << sname << " at pt=" << pt << " eta=" << eta
-       << " effMC=" << e << " P=" << Pval << " -> "
-       << (pass ? "1+P <= 0" : "data efficiency effMC*(1+P) >= 1")
-       << " (in-situ SF outside the physical region)";
+    os << "muon_insitu_efficiency: scale factor 1+P <= 0 for step " << sname
+       << " at pt=" << pt << " eta=" << eta << " P=" << Pval;
     throw std::runtime_error(os.str());
   }
 
@@ -433,7 +411,7 @@ protected:
   double utmax_;
   double delta_;
   double effMC_max_;
-  double effData_max_;
+  double fail_floor_;
   std::array<double, NSF> theta_central_;
 };
 

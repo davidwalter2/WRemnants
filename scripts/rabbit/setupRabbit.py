@@ -201,7 +201,7 @@ def make_subparsers(parser, argv=None):
         default=None,
         help="Accumulated theta_central pkl that the histmaker was run with "
         "(--insituSFFile there). The bound must be imposed on the TOTAL scale "
-        "factor, 1 + P(theta_central) + delta*P(n); on iteration 0 this is None "
+        "factor, 1 + P(theta_central) + unit*P(n); on iteration 0 this is None "
         "and the offset is zero, but on later iterations omitting it applies the "
         "bound at the wrong point.",
     )
@@ -4472,6 +4472,17 @@ if __name__ == "__main__":
                     f"one of {sorted(all_fitvars)}"
                 )
 
+    insitu_config = None
+    if args.muonInsituEfficiency:
+        insitu_config = muon_efficiencies_insitu.check_insitu_inputs(
+            [
+                *args.inputFile,
+                *([args.insituSSFile] if args.insituSSFile is not None else []),
+            ],
+            effMC_files=args.insituEffMCFile,
+            sf_file=args.insituSFFile,
+        )
+
     dgs = {}  # keep datagroups for across channel definitions
     os_fail_channels = {}
     outnames = []
@@ -4771,7 +4782,7 @@ if __name__ == "__main__":
         # negative; the penalty needs the same eMC the histmaker used and the
         # basis evaluated on it.
         # theta_central of the histograms being fitted: the bound has to be
-        # imposed on the TOTAL scale factor, 1 + P(theta_central) + delta*P(n),
+        # imposed on the TOTAL scale factor, 1 + P(theta_central) + unit*P(n),
         # and on any iteration after the first that offset is not zero.
         theta_central = (
             muon_efficiencies_insitu.load_insitu_central(args.insituSFFile)
@@ -4846,6 +4857,8 @@ if __name__ == "__main__":
         ),
         "meta_info_input": datagroups.getMetaInfo(),
     }
+    if insitu_config is not None:
+        meta["insitu_config"] = insitu_config
 
     writer.write(outfolder=outfolder, outfilename=outfile, meta_data_dict=meta)
 

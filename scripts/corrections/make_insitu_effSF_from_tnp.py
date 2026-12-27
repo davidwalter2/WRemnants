@@ -6,7 +6,6 @@ import numpy as np
 import ROOT
 
 from wremnants.production.muon_efficiencies_insitu import (
-    insitu_delta,
     insitu_eff_steps,
     insitu_n_coeff_pt,
     insitu_n_coeff_ut,
@@ -172,7 +171,8 @@ if args.postfix:
 outfile = f"{args.outpath}/{filename}.pkl.lz4"
 output_dict = {
     "theta_central": theta_central,
-    "delta": insitu_delta,
+    "pt_range": insitu_pt_range,
+    "ut_range": insitu_ut_range,
     "steps": insitu_eff_steps,
     "n_eta": insitu_n_eta,
 }

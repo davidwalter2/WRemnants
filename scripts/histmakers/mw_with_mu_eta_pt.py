@@ -719,6 +719,11 @@ if not args.noScaleFactors and args.upsilonIsoSF != "none":
     args.makeInsituEffMC,
     single_leg=True,
 )
+if args.insituEffMCFile is not None:
+    # part of the metadata, checked when the output is used for a fit
+    args.insituConfig = muon_efficiencies_insitu.make_insitu_config(
+        args.insituEffMCFile, args.insituSFFile
+    )
 
 muon_efficiency_helper_syst_altBkg = {}
 if not args.noScaleFactors:

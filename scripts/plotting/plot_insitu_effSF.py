@@ -9,11 +9,11 @@ from numpy.polynomial import chebyshev as C
 
 from rabbit.io_tools import get_fitresult
 from wremnants.production.muon_efficiencies_insitu import (
-    insitu_delta,
     insitu_n_coeff_pt,
     insitu_n_coeff_ut,
     insitu_parameter_labels,
     insitu_pt_range,
+    insitu_unit_from_fit,
     insitu_ut_range,
     load_insitu_central,
 )
@@ -24,7 +24,7 @@ from wums import logging, output_tools, plot_tools
 # The fit floats the ID/HLT/Iso data/MC scale factors as Chebyshev polynomials,
 # with the passing-leg SF the polynomial directly (linear parameterisation):
 #   SF_X(pt[,uT]) = 1 + P_X,  P_X = sum_{k,m} theta_{X,eta,k,m} T_k(x_pt) T_m(x_uT),
-# with theta = theta_central + delta * n_hat (n_hat = fitted nuisance). The SF is
+# with theta = theta_central + unit * n_hat (n_hat = fitted nuisance). The SF is
 # MC-independent (effMC enters only the failing factor, not plotted here). The
 # *marginal* per-coefficient uncertainties are large and strongly correlated
 # within each (eta, charge) block, so they are not the meaningful quantity --
@@ -164,14 +164,15 @@ def ylim_for(step, args):
     return tuple(args.ylim)
 
 
-def build_blocks(fitresult, prev_file, pt_range):
+def build_blocks(fitresult, meta, prev_file, pt_range):
     """Per (step, eta, charge) Chebyshev coefficients theta and covariance.
 
     Returns (n_eta, blocks) where blocks[step] is a dict keyed by (eta, charge
     or None) -> (theta[ncoeff], cov[ncoeff, ncoeff]). theta already includes the
-    previous central value; cov = delta^2 * cov(n_hat) (the fixed central offset
+    previous central value; cov = unit^2 * cov(n_hat) (the fixed central offset
     does not contribute to the uncertainty).
     """
+    unit = insitu_unit_from_fit(meta, prev_file)
     parms = fitresult["parms"].get()
     labels = np.array(parms.axes["parms"]).astype(str)
     nhat = parms.values()
@@ -205,8 +206,8 @@ def build_blocks(fitresult, prev_file, pt_range):
             for q in charges:
                 names = block_names(step, b, q, info["has_ut"])
                 ids = np.array([idx[n] for n in names])
-                theta = np.array([prev[n] for n in names]) + insitu_delta * nhat[ids]
-                cblock = insitu_delta**2 * cov[np.ix_(ids, ids)]
+                theta = np.array([prev[n] for n in names]) + unit * nhat[ids]
+                cblock = unit**2 * cov[np.ix_(ids, ids)]
                 blocks[step][(b, q)] = (theta, cblock)
     return n_eta, blocks
 
@@ -580,18 +581,22 @@ def main():
         n_eta, blocks = build_blocks_from_sf(args.sfFile)
         logger.info(f"Plotting SF from {args.sfFile} (no covariance band)")
     else:
-        fitresult = get_fitresult(args.inputFile, result=args.result)
+        fitresult, meta = get_fitresult(args.inputFile, result=args.result, meta=True)
         if "cov" not in fitresult:
             raise ValueError(
                 f"{args.inputFile} has no parameter covariance; rerun the fit with "
                 "the Hessian (use the *_shapes.hdf5 output)."
             )
-        n_eta, blocks = build_blocks(fitresult, args.prevSFFile, args.ptRange)
+        n_eta, blocks = build_blocks(fitresult, meta, args.prevSFFile, args.ptRange)
 
     blocks_cmp = None
     if args.compareFile is not None:
-        cmp_result = get_fitresult(args.compareFile, result=args.result)
-        _, blocks_cmp = build_blocks(cmp_result, args.prevSFFile, args.ptRange)
+        cmp_result, cmp_meta = get_fitresult(
+            args.compareFile, result=args.result, meta=True
+        )
+        _, blocks_cmp = build_blocks(
+            cmp_result, cmp_meta, args.prevSFFile, args.ptRange
+        )
         logger.info(f"Overlaying {args.compareFile} as {args.compareLabel}")
         report_sf_difference(n_eta, blocks, blocks_cmp, args)
 
