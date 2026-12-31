@@ -197,6 +197,7 @@ def plot_xsec_by_y(h_post, h_pre, pt_edges, y_edges, outdir, args, lumi_fb):
             counts=False,
             panel_axis=ax,
         )
+        ax.set_xlabel("")
         if np.all(sig > err):
             ax.set_yscale("log")
         else:
@@ -273,7 +274,7 @@ def plot_angular_and_lambda(
         ax.set_ylabel(f"{tex} (Collins-Soper)", fontsize=17)
         if np.max(np.abs(values) + errors) > 30:
             ax.set_yscale("symlog", linthresh=1)
-        ax.margins(y=0.25)
+        ax.margins(y=0.34)
         ax.legend(ncol=2, frameon=False, fontsize=13, loc="upper right")
         hep.cms.label(
             "Work in progress",
@@ -340,8 +341,16 @@ def plot_mass_postfit(fitresult, det_mass, det_pt, outdir, args, lumi_fb):
             counts=True,
             panel_axis=ax,
         )
+        ax.set_xlabel("")
         if axis != "angle" and np.all(tot > 0):
+            # Exclude the zero baseline of the stacked fills from log autoscaling.
+            width = np.diff(edges) if axis == "mass" else 1.0
+            layers = np.cumsum([h.values() for h in stack], axis=0) / width
+            counts = np.concatenate((layers.ravel(), d / width))
+            floor = counts[counts > 0].min() / 2
+            peak = counts.max()
             ax.set_yscale("log")
+            ax.set_ylim(floor, peak * (peak / floor) ** 0.35)
         ax.set_ylabel("Events / GeV" if axis == "mass" else "Events / bin", fontsize=16)
         ax.margins(y=0.30)
         ax.legend(loc="upper right", frameon=False, fontsize=12, ncol=2)

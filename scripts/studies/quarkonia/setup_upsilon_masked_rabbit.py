@@ -106,6 +106,9 @@ def assemble_dy_response(destination, baseline, continuum):
             processes = json.loads(old.attrs["processes"])
             if tuple(processes[: len(PROCESSES)]) != PROCESSES:
                 raise ValueError("Expected three resonances and two DY slices")
+            order = dy.attrs.get("projection_order", "UL,A0,A1,A2").split(",")
+            if order[:4] != ["UL", "A0", "A1", "A2"]:
+                raise ValueError("Unexpected DY projection order")
             for axis in ("gen_pt_edges", "gen_absy_edges"):
                 np.testing.assert_array_equal(dy[axis][:], old[axis][:])
             for name in ("detector_cells", "detector_cell_offsets"):
@@ -181,12 +184,17 @@ def assemble_dy_response(destination, baseline, continuum):
                     compression="lzf",
                 )
             reco = old["response_per_pb"].shape[-1]
+            response = checked_array(
+                "continuum response_per_pb",
+                dy["response_per_pb"][:],
+                (*ref_dy.shape, reco),
+            )
             out.create_dataset(
                 "response_per_pb",
                 data=np.concatenate(
                     [
                         old["response_per_pb"][:],
-                        dy["response_per_pb"][:].reshape(1, *ref_dy.shape, reco),
+                        response[None],
                     ]
                 ),
                 compression="lzf",

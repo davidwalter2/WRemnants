@@ -150,3 +150,43 @@ def test_covariance_propagation(tmp_path):
         f.create_group("results_asimov")
     with pytest.raises(ValueError, match="observed"):
         export.read_result(path, False)
+
+
+def test_continuum_assembly(tmp_path):
+    base = tmp_path / "base.hdf5"
+    continuum = tmp_path / "dy.hdf5"
+    destination = tmp_path / "barrel_response.hdf5"
+    n = 6
+    with h5py.File(base, "w") as src, h5py.File(continuum, "w") as dy:
+        _templates(src, upsilon.PROCESSES, np.ones((3, 1)), n)
+        src.attrs["map_sha256"] = dy.attrs["map_sha256"] = "toy"
+        src["gen_moment_estimates_pb"] = np.zeros((3, 1, 4))
+        src.create_group("detector_systematics_pb")
+        dy.attrs["dy_phase_space"] = "8-12 GeV"
+        dy["dy_gen_mass_edges_GeV"] = [8.0, 12.0]
+        for key in ("gen_pt_edges", "gen_absy_edges"):
+            dy[key] = src[key][:]
+        dy["reference_helicity_pb"] = [[1.0, 0.1, 0.2, 0.3]]
+        # A transposition with identical size must not silently reorder truth bins.
+        dy["response_per_pb"] = np.zeros((1, n, 4))
+        for name, frac in (("DY", 0.75), ("DYFeedIn", 0.25)):
+            dy["measured_pb/" + name] = np.full(n, 0.4 * frac)
+            dy["sumw2_pb2/" + name] = np.full(n, 0.004 * frac)
+            dy.create_group("detector_systematics_pb/" + name)
+    with pytest.raises(ValueError, match="continuum response"):
+        upsilon.assemble_dy_response(destination, base, continuum)
+    assert not destination.exists()
+    with h5py.File(continuum, "a") as dy:
+        del dy["response_per_pb"]
+        dy["response_per_pb"] = np.arange(4 * n).reshape(1, 4, n)
+    upsilon.assemble_dy_response(destination, base, continuum)
+    with h5py.File(destination) as result:
+        assert json.loads(result.attrs["unfolded_states"])[-1] == "DY"
+        np.testing.assert_allclose(result["nominal_pb"][3:5, 0], [0.3, 0.1])
+        np.testing.assert_allclose(result["sumw2_pb2"][3:5, 0], [0.003, 0.001])
+        np.testing.assert_array_equal(
+            result["response_per_pb"][3, 0, 1], np.arange(n, 2 * n)
+        )
+        np.testing.assert_allclose(
+            result["reference_helicity_pb"][3, 0], [1.0, 0.1, 0.2, 0.3]
+        )
