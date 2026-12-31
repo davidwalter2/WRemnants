@@ -59,16 +59,17 @@ def compare(reference, candidate, rtol=1e-9, atol=1e-9):
         processes = set(a) - {"meta_info"}
         if not processes or processes != set(b) - {"meta_info"}:
             raise ValueError("Missing or inconsistent process keys")
-        for process in sorted(processes):
+        # The in-situ histmaker splits nonprompt top templates out of the
+        # source dataset. They share its inputs and sum of weights, with no
+        # independent event count. Check sources before these derived outputs.
+        sources = {}
+        for process in sorted(
+            processes, key=lambda p: (p.startswith("NonpromptTop"), p)
+        ):
             x, y = [pickle_load_h5py(f[process]) for f in (a, b)]
-            if sorted(x["dataset"]["filepaths"]) != sorted(y["dataset"]["filepaths"]):
+            files = sorted(x["dataset"]["filepaths"])
+            if files != sorted(y["dataset"]["filepaths"]):
                 raise ValueError(f"Input files differ for {process}")
-            events = x["event_count"]
-            if not np.isfinite(events) or events <= 0 or events != y["event_count"]:
-                raise ValueError(
-                    f"Invalid or unequal event counts for {process}: "
-                    f"{events} and {y['event_count']}"
-                )
             weights = [p["weight_sum"] for p in (x, y)]
             if not np.isfinite(weights).all() or not np.isclose(
                 weights[1], weights[0], rtol=rtol, atol=atol
@@ -76,7 +77,35 @@ def compare(reference, candidate, rtol=1e-9, atol=1e-9):
                 raise ValueError(
                     f"Invalid or unequal weight sums for {process}: {weights}"
                 )
-            print(process, events, "events, weight sums", *weights)
+            if "event_count" not in x and "event_count" not in y:
+                parent = (
+                    "Top"
+                    if process == "NonpromptTop"
+                    else process.removeprefix("NonpromptTop_")
+                )
+                if parent == process or sources.get(parent) != (files, weights):
+                    raise ValueError(
+                        f"Missing event count or inconsistent source for {process}"
+                    )
+                print(process, "shares events with", parent)
+            else:
+                events = x.get("event_count")
+                if (
+                    events is None
+                    or not np.isfinite(events)
+                    or events <= 0
+                    or events != y.get("event_count")
+                ):
+                    raise ValueError(f"Invalid or unequal event counts for {process}")
+                sources[process] = files, weights
+                print(process, events, "events, weight sums", *weights)
+            if "lumi" in x or "lumi" in y:
+                lumi = [p.get("lumi", np.nan) for p in (x, y)]
+                if not np.isfinite(lumi).all() or not np.isclose(
+                    lumi[1], lumi[0], rtol=rtol, atol=0.0
+                ):
+                    raise ValueError(f"Invalid or unequal luminosity for {process}")
+                print(process, "luminosity", *lumi)
             x, y = x["output"], y["output"]
             if not x or x.keys() != y.keys():
                 raise ValueError(

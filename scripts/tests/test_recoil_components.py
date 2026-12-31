@@ -4,16 +4,18 @@ from pathlib import Path
 
 import ROOT
 
-import narf  # noqa: F401
-import wremnants.production  # noqa: F401
-
-assert ROOT.gInterpreter.Declare('#include "recoil_helper.hpp"')
-path = str(
-    Path(__file__).resolve().parents[2]
-    / "wremnants-data/data/recoil/highPU_DeepMETPVRobust/model_mc_data.tflite"
+from wremnants.production import (  # noqa: F401 (load TFLite and recoil helpers)
+    recoil_tools,
 )
-n = int(ROOT.wrem.read_recoil_meta_nstat(path))
-assert ROOT.gInterpreter.Declare(r"""
+
+
+def test_recoil_components():
+    path = str(
+        Path(__file__).resolve().parents[2]
+        / "wremnants-data/data/recoil/highPU_DeepMETPVRobust/model_mc_data.tflite"
+    )
+    n = int(ROOT.wrem.read_recoil_meta_nstat(path))
+    assert ROOT.gInterpreter.Declare(r"""
 template<size_t N> void check_recoil_components(const std::string &path) {
   wrem::RecoilCalibrationHelper<N> helper(path, "base_transform", true);
   wrem::RecoilCalibrationQtExtrapHelper<N> extrap(helper, 200.);
@@ -28,5 +30,9 @@ template<size_t N> void check_recoil_components(const std::string &path) {
   }
 }
 """)
-ROOT.check_recoil_components[n](path)
-print("recoil components OK", n)
+    ROOT.check_recoil_components[n](path)
+    print("recoil components OK", n)
+
+
+if __name__ == "__main__":
+    test_recoil_components()
