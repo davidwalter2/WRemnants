@@ -57,6 +57,12 @@ parser.add_argument(
     help="""Generated-pt range of the probability map, in bins of 2 GeV; muons outside it get
     the probability of the first or last bin""",
 )
+parser.add_argument(
+    "--fracPtDependence",
+    action="store_true",
+    help="""Fraction of muons without a valid pixel hit as a + b / genPt per (trigger
+    category, eta, charge) instead of one constant""",
+)
 parser.add_argument("--debug", action="store_true", help="Print debug output")
 args = parser.parse_args()
 
@@ -139,6 +145,7 @@ if not args.noResponse:
             args.genPtMapRange[1],
             int(round((args.genPtMapRange[1] - args.genPtMapRange[0]) / 2.0)) + 1,
         ),
+        frac0_pt_dependence=args.fracPtDependence,
     )
     res["hZeroPixelProb"] = hprob
     res["zeroPixelProbModel"] = info
@@ -189,6 +196,7 @@ res["meta"] = {
     "inputFilePixelHits": args.inputFilePixelHits,
     "genPtFitRange": args.genPtFitRange,
     "genPtMapRange": args.genPtMapRange,
+    "fracPtDependence": args.fracPtDependence,
 }
 if not args.noResponse:
     res["meta"]["responsePtRange"] = response_pt_range

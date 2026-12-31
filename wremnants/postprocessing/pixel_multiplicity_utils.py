@@ -218,6 +218,7 @@ def make_zero_pixel_probability(
     genpt_map_edges=np.linspace(20.0, 100.0, 41),
     qopr_map_core=(0.9, 1.1),
     qopr_map_merge=4,
+    frac0_pt_dependence=False,
 ):
     """Probability map from the response histograms.
 
@@ -227,6 +228,9 @@ def make_zero_pixel_probability(
     genpt_fit_range: generated-pt bins inside this range are used to fit the response.
     genpt_map_edges: generated-pt bins of the map; its qopr bins are those of the
     histogram inside qopr_map_core and qopr_map_merge of them merged outside.
+    frac0_pt_dependence: the fraction pi of muons without a valid pixel hit as
+    a + b / genPt per (trigger category, eta, charge), fitted to the fractions solved per
+    generated-pt bin of the histograms, instead of one constant.
     Returns the map, a hist with the axes (nontrig_trig, eta, charge, genPt, qopr)
     without flow bins, and a dictionary with the parameters and checks of the model.
     """
@@ -314,6 +318,8 @@ def make_zero_pixel_probability(
     info["delta_bins"] = np.zeros((neta, len(fit_bins)))
     info["frac0_bins"] = np.zeros((neta, len(fit_bins)))
     info["frac0"] = np.zeros((ax_trig.size, neta, ax_charge.size))
+    info["frac0_a"] = np.zeros((ax_trig.size, neta, ax_charge.size))
+    info["frac0_b"] = np.zeros((ax_trig.size, neta, ax_charge.size))
     info["frac0_observed"] = np.zeros((ax_trig.size, neta, ax_charge.size))
     info["fit_genpt"] = np.array([genpt_centers[g] for g, _ in fit_bins])
     info["eta_edges"] = np.asarray(ax_eta.edges)
@@ -376,21 +382,44 @@ def make_zero_pixel_probability(
                 )
                 n_all = np.clip(n_all, 0.0, None)
                 target = n_zero.sum() / n_all.sum()
-                if target <= 1e-6:
-                    frac0 = 1e-6
-                else:
-                    frac0 = brentq(
-                        lambda f: np.sum(n_all * prob(p0_hist, p1_hist, f))
-                        / n_all.sum()
-                        - target,
-                        1e-6,
-                        0.9,
+
+                def solve(n, n0, p0, p1):
+                    t = n0.sum() / n.sum()
+                    if t <= 1e-6:
+                        return 1e-6
+                    return brentq(
+                        lambda f: np.sum(n * prob(p0, p1, f)) / n.sum() - t, 1e-6, 0.9
                     )
+
+                frac0 = solve(n_all, n_zero, p0_hist, p1_hist)
+                frac0_hist, frac0_map = frac0, frac0
+                if frac0_pt_dependence:
+                    # fraction per generated-pt bin, then a + b / genPt
+                    nsum, vsum = n_all.sum(axis=1), v_all.sum(axis=1)
+                    neff = nsum**2 / np.where(vsum > 0.0, vsum, np.inf)
+                    use = neff > 100.0
+                    fg = np.array(
+                        [
+                            solve(n_all[g], n_zero[g], p0_hist[g], p1_hist[g]) if use[g] else 0.0
+                            for g in range(len(genpt_centers))
+                        ]
+                    )
+                    if use.sum() >= 2:
+                        err = np.sqrt(np.clip(fg * (1.0 - fg), 1e-12, None) / np.where(use, neff, 1.0))
+                        design = np.stack([np.ones(use.sum()), 1.0 / genpt_centers[use]], axis=1)
+                        coeff, *_ = np.linalg.lstsq(
+                            design / err[use, None], fg[use] / err[use], rcond=None
+                        )
+                        a, b = coeff
+                        info["frac0_a"][it, ie, iq], info["frac0_b"][it, ie, iq] = a, b
+                        frac0_hist = np.clip(a + b / genpt_centers, 1e-6, 0.9)[:, None]
+                        frac0_map = np.clip(a + b / map_centers, 1e-6, 0.9)[:, None]
+                        frac0 = float(np.clip(a + b / 40.0, 1e-6, 0.9))
                 info["frac0"][it, ie, iq] = frac0
                 info["frac0_observed"][it, ie, iq] = target
-                hprob.values()[it, ie, iq] = prob(p0_map, p1_map, frac0)
+                hprob.values()[it, ie, iq] = prob(p0_map, p1_map, frac0_map)
                 # check: observed against expected numbers of muons without a valid pixel hit
-                f = prob(p0_hist, p1_hist, frac0)
+                f = prob(p0_hist, p1_hist, frac0_hist)
                 expected_var = f * (1.0 - f) * v_all
                 ok = expected_var > 25.0 * (v_all.sum() / max(n_all.sum(), 1e-30)) ** 2
                 chi2 += np.sum((n_zero[ok] - n_all[ok] * f[ok]) ** 2 / expected_var[ok])
