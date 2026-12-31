@@ -1240,6 +1240,11 @@ def main():
         "cells": cell_rows,
     }
 
+    # Retain the Chebyshev domain even when the signal cut drops edge bins.
+    for axis in kin_axes:
+        if axis.name == "pt":
+            summary["ptRange"] = [float(axis.edges[0]), float(axis.edges[-1])]
+
     out_json = os.path.join(args.outdir, f"summary_{args.tag}.json")
     with open(out_json, "w") as f:
         json.dump(summary, f, indent=2)
