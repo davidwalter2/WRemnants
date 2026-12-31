@@ -1219,6 +1219,9 @@ class Datagroups(object):
         h = output[histname]
         if isinstance(h, wums.ioutils.H5PickleProxy):
             h = h.get()
+        # TEST ONLY (261126 low-mass DY test on a 261021_dev file made with --mcStatFolds)
+        if "mcStatFold" in h.axes.name:
+            h = h[{"mcStatFold": hist.sum}]
 
         return hh.flowToExplicitBins(h, self.flowToExplicitBinsAxes)
 
