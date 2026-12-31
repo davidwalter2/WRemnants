@@ -234,7 +234,15 @@ public:
     if (pt <= qt_max_) {
       return capped;
     }
-    return helper_.corrected(pt, ut_para, ut_perp);
+    // Far above the fitted range of the boson pt the model can fail to
+    // evaluate: the extrapolated quantiles of the recoil collapse to the same
+    // value numerically, and the interpolation between them is not defined.
+    // Such an event gets no variation, instead of ending the event loop.
+    try {
+      return helper_.corrected(pt, ut_para, ut_perp);
+    } catch (const std::runtime_error &) {
+      return capped;
+    }
   }
 
 private:
