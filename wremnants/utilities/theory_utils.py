@@ -374,6 +374,8 @@ own_helicity_xsecs_mass_edges = {
 # beta = sqrt(1 - 4 m_l^2 / m_ll^2) at the LHE dilepton mass
 datasets_lepton_mass_threshold = {
     "Zmumu0p2to2_2016PostVFP": 0.1056583755,  # muon mass (GeV)
+    "Zmumu2to10_2016PostVFP": 0.1056583755,
+    "Zmumu10to50_2016PostVFP": 0.1056583755,
 }
 
 

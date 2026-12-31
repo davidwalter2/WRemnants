@@ -168,8 +168,25 @@ def select_good_muons(
     return df
 
 
+def apply_low_mass_dimuon_veto(df, invert=False):
+    """Test the single selected analysis muon against all other standard KF muons."""
+    df = df.Define(
+        "hasLowMassDimuon",
+        "wrem::hasLowMassDimuon(goodMuons_pt0, goodMuons_eta0, goodMuons_phi0, "
+        "goodMuons_charge0, ROOT::VecOps::ArgMax(goodMuons), Muon_pt, Muon_eta, "
+        "Muon_phi, Muon_mass, Muon_charge, Muon_looseId, Muon_dz)",
+    )
+    if invert:
+        return df.Filter("hasLowMassDimuon", "invertedLowMassDimuonVeto")
+    return df.Filter("!hasLowMassDimuon", "lowMassDimuonVeto")
+
+
 def define_trigger_muons(
-    df, name_first="trigMuons", name_second="nonTrigMuons", dilepton=False
+    df,
+    name_first="trigMuons",
+    name_second="nonTrigMuons",
+    dilepton=False,
+    selection_second="goodMuons",
 ):
     if dilepton:
         # by convention define first as negative charge, but actually both leptons could be triggering here
@@ -190,7 +207,8 @@ def define_trigger_muons(
         name_first, f"goodMuons && Muon_correctedCharge == {name_first}_charge0"
     )
     df = df.Define(
-        name_second, f"goodMuons && Muon_correctedCharge == {name_second}_charge0"
+        name_second,
+        f"{selection_second} && Muon_correctedCharge == {name_second}_charge0",
     )
 
     df = muon_calibration.define_corrected_reco_muon_kinematics(

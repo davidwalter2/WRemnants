@@ -90,6 +90,29 @@ double deltaR2(float eta1, float phi1, float eta2, float phi2) {
   return deta * deta + dphi * dphi;
 }
 
+template <typename Charge, typename Id>
+bool hasLowMassDimuon(double tagPt, double tagEta, double tagPhi, int tagCharge,
+                      std::size_t tagIdx, const Vec_f &pt, const Vec_f &eta,
+                      const Vec_f &phi, const Vec_f &mass,
+                      const RVec<Charge> &charge, const RVec<Id> &looseId,
+                      const Vec_f &dz) {
+  const ROOT::Math::PtEtaPhiMVector tag(tagPt, tagEta, tagPhi, muon_mass);
+  for (std::size_t i = 0; i < pt.size(); ++i) {
+    if (i == tagIdx || !looseId[i] || charge[i] * tagCharge >= 0)
+      continue;
+    if (!(pt[i] > 3. && std::abs(eta[i]) < 2.4 &&
+          std::abs(double(dz[i]) - dz[tagIdx]) < 0.2 &&
+          std::isfinite(phi[i]) && std::isfinite(tagPhi) &&
+          deltaR2(tagEta, tagPhi, eta[i], phi[i]) < 1.))
+      continue;
+    const ROOT::Math::PtEtaPhiMVector companion(pt[i], eta[i], phi[i], mass[i]);
+    const double mll = (tag + companion).M();
+    if (mll >= 0. && mll < 12.)
+      return true;
+  }
+  return false;
+}
+
 RVec<double> vectDeltaR2(RVec<float> eta1, RVec<float> phi1, RVec<float> eta2,
                          RVec<float> phi2) {
   RVec<double> vect;

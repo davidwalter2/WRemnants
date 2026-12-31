@@ -59,6 +59,21 @@ parser.add_argument(
     help="Save yields vs eta-pt-ut-passMT-passIso-passTrigger to derive 3D efficiencies for MC isolation and trigger (can run also with --onlyMainHistograms)",
 )
 parser.add_argument(
+    "--lowMassMuonRecoStudy",
+    action="store_true",
+    help="Store selected low-mass DY muon reconstruction diagnostics in all six ABCD regions",
+)
+parser.add_argument(
+    "--lowMassMuonRecoSnapshot",
+    default="",
+    help="Optional selected-event ROOT snapshot for the low-mass muon reconstruction study",
+)
+parser.add_argument(
+    "--lowMassMuonRecoSnapshotFilter",
+    default="",
+    help="Optional event filter applied only to the reconstruction-study snapshot",
+)
+parser.add_argument(
     "--stitchingHists",
     action="store_true",
     help="For Z samples, store the boson mass (preFSR and LHE) of the selected events vs. the "
@@ -106,6 +121,17 @@ parser.add_argument(
     "--selectVetoEventsMC",
     action="store_true",
     help="Select events which fail the veto, by enforcing at least two prompt postFSR muons in acceptance",
+)
+low_mass_dimuon = parser.add_mutually_exclusive_group()
+low_mass_dimuon.add_argument(
+    "--noLowMassDimuonVeto",
+    action="store_true",
+    help="Disable the default veto on low-mass opposite-sign dimuon pairs",
+)
+low_mass_dimuon.add_argument(
+    "--invertLowMassDimuonVeto",
+    action="store_true",
+    help="Select only events with a companion that satisfies the low mass dimuon veto",
 )
 parser.add_argument(
     "--noTrigger",
@@ -1082,6 +1108,9 @@ def build_graph(df, dataset):
 
     # the corrected RECO muon kinematics, which is intended to be used as the nominal
     df = muon_calibration.define_corrected_reco_muon_kinematics(df)
+
+    if not args.noLowMassDimuonVeto:
+        df = muon_selections.apply_low_mass_dimuon_veto(df, invert=args.invertLowMassDimuonVeto)
 
     df = muon_selections.select_standalone_muons(
         df, dataset, args.trackerMuons, "goodMuons"
@@ -2281,6 +2310,10 @@ def build_graph(df, dataset):
             )
         nominal = df.HistoBoost("nominal", axes, [*cols, "nominal_weight"])
         results.append(nominal)
+        if args.lowMassMuonRecoStudy and dataset.name.startswith("Zmumu2to10_"):
+            from scripts.studies.lowmass_dy_fits import reco_diagnostics
+
+            reco_diagnostics.book_reco_diagnostics(df, results, args)
         results.append(
             df.HistoBoost(
                 "nominal_weight",
@@ -2414,6 +2447,194 @@ def build_graph(df, dataset):
                 "yieldsForWeffMC", axes_WeffMC, [*cols_WeffMC, "nominal_weight"]
             )
             results.append(yieldsForWeffMC)
+
+            # --- study: efficiencies of the muons that pass / fail the low-mass dimuon veto
+            # (run with --noLowMassDimuonVeto, the veto is evaluated here instead)
+            # generator-level muon pair: prompt muons, or the muons of an onium decay
+            df = df.Define(
+                "effGenPair",
+                """ROOT::Math::PtEtaPhiMVector mm, mp; bool hm = false, hp = false;
+                for (size_t i = 0; i < GenPart_pt.size(); ++i) {
+                    if (!postfsrMuons[i]) continue;
+                    if (GenPart_pdgId[i] > 0 && (!hm || GenPart_pt[i] > mm.Pt())) { mm.SetCoordinates(GenPart_pt[i], GenPart_eta[i], GenPart_phi[i], wrem::muon_mass); hm = true; }
+                    if (GenPart_pdgId[i] < 0 && (!hp || GenPart_pt[i] > mp.Pt())) { mp.SetCoordinates(GenPart_pt[i], GenPart_eta[i], GenPart_phi[i], wrem::muon_mass); hp = true; }
+                }
+                // partner: the generated muon with the charge opposite to the selected one
+                const bool hasPartner = goodMuons_charge0 > 0 ? hm : hp;
+                const auto &partner = goodMuons_charge0 > 0 ? mm : mp;
+                ROOT::VecOps::RVec<double> r(7, 0.);
+                // 0: no partner, 1: partner pt < 3 GeV, 2: pt >= 3 GeV and |eta| >= 2.4, 3: pt >= 3 GeV and |eta| < 2.4
+                r[0] = !hasPartner ? 0 : (partner.Pt() < 3. ? 1 : (std::abs(partner.Eta()) >= 2.4 ? 2 : 3));
+                r[1] = hm && hp;
+                if (hm && hp) {
+                    const auto ll = mm + mp; r[2] = ll.Pt(); r[3] = ll.Phi(); r[4] = ll.M();
+                    r[5] = std::sqrt(wrem::deltaR2(mm.Eta(), mm.Phi(), mp.Eta(), mp.Phi())); r[6] = partner.Pt();
+                }
+                return r;""",
+            )
+            # separation of the generated muons, and the generated partner pt over the muon pt
+            df = df.Define("effPairDR", "effGenPair[1] > 0 ? effGenPair[5] : 99.")
+            df = df.Define(
+                "effPtRatio", "effGenPair[1] > 0 ? effGenPair[6] / goodMuons_pt0 : 0."
+            )
+            # mass of the generated muon pair; the generated boson mass where there is no pair (W)
+            df = df.Define(
+                "effPairMass",
+                "effGenPair[1] > 0 ? effGenPair[4] : " + ("double(massVgen)" if isWorZ else "0."),
+            )
+            df = df.Define("effPartnerCat", "int(effGenPair[0])")
+            # uT from the generated muon pair where there is one (the analysis uT is 0 for the onia,
+            # whose muons are not flagged prompt), else the analysis one
+            df = df.Define(
+                "goodMuons_uTpair0",
+                "effGenPair[1] > 0 ? wrem::zqtproj0_boson(goodMuons_pt0, goodMuons_phi0, effGenPair[2], effGenPair[3]) : goodMuons_uT0",
+            )
+            # origin of the onium: 0 direct (or no onium), 1 from a chi state, 2 from a higher 3S1 state
+            df = df.Define(
+                "effOniumProd",
+                """for (size_t i = 0; i < GenPart_pdgId.size(); ++i) {
+                    if (std::abs(GenPart_pdgId[i]) != 13 || GenPart_status[i] != 1) continue;
+                    int j = GenPart_genPartIdxMother[i];
+                    if (j < 0) continue;
+                    const int id = GenPart_pdgId[j];
+                    if (id != 443 && id != 100443 && id != 553 && id != 100553 && id != 200553) continue;
+                    while (GenPart_genPartIdxMother[j] >= 0 && GenPart_pdgId[GenPart_genPartIdxMother[j]] == id) j = GenPart_genPartIdxMother[j];
+                    const int m = GenPart_genPartIdxMother[j] >= 0 ? std::abs(GenPart_pdgId[GenPart_genPartIdxMother[j]]) : 0;
+                    if (m == 10441 || m == 20443 || m == 445 || m == 10551 || m == 20553 || m == 555) return 1;
+                    if (m == 100443 || m == 100553 || m == 200553) return 2;
+                    return 0;
+                }
+                return 0;""",
+            )
+            axes_WeffMC_pair = [a if a.name != "ut" else axis_ut for a in axes_WeffMC]
+            cols_WeffMC_pair = [c if c != "goodMuons_uT0" else "goodMuons_uTpair0" for c in cols_WeffMC]
+            # coarse version with the partner category and the onium origin
+            axes_WeffMC_cat = [
+                hist.axis.Regular(12, -2.4, 2.4, name="eta", underflow=False, overflow=False),
+                hist.axis.Variable([24, 30, 36, 42, 50, 65], name="pt", underflow=False, overflow=False),
+                hist.axis.Variable([-30, -15, 0, 15, 30, 50, 70, 100], name="ut"),
+                axis_passIso,
+                axis_passMT,
+                axis_passTrigger,
+                hist.axis.Integer(0, 4, name="partner", underflow=False, overflow=False),
+                hist.axis.Integer(0, 3, name="prod", underflow=False, overflow=False),
+            ]
+            cols_WeffMC_cat = [
+                "goodMuons_eta0",
+                "goodMuons_pt0",
+                "goodMuons_uTpair0",
+                "passIso",
+                "passMT",
+                "passTrigger",
+                "effPartnerCat",
+                "effOniumProd",
+            ]
+            # the efficiencies vs the kinematics of the generated pair (as muonEffKin_trigMuon and
+            # muonEffKinProd_trigMuon of mz_dilepton.py, with the generated instead of the reconstructed
+            # pair, plus passMT): uT from the generated pair, its mass in fine logarithmic bins, and the
+            # origin of the onium
+            axes_WeffMC_kin = [
+                hist.axis.Regular(12, -2.4, 2.4, name="eta", underflow=False, overflow=False),
+                hist.axis.Variable([24, 30, 36, 42, 50, 65], name="pt", underflow=False, overflow=False),
+                hist.axis.Regular(26, -30, 100, name="ut"),
+                hist.axis.Integer(0, 3, name="prod", underflow=False, overflow=False),
+                axis_passMT,
+                axis_passTrigger,
+                axis_passIso,
+                hist.axis.Variable(
+                    [2.0 * 2.0 ** (i / 8.0) for i in range(-27, 49)],
+                    name="mll",
+                    underflow=False,
+                    overflow=False,
+                ),
+            ]
+            # as muonEffKinDRfine_trigMuon of mz_dilepton.py: fine (logarithmic) dR of the generated
+            # pair, the generated partner pt over the muon pt (finer at small values: the partner is
+            # mostly below the 3 GeV of the veto), a coarse uT, and coarse mass bins that separate the
+            # samples; only events with a generated pair (no W)
+            axes_WeffMC_kinDR = [
+                axes_WeffMC_kin[0],
+                axes_WeffMC_kin[1],
+                hist.axis.Variable([-30, 0, 15, 30, 50, 70, 100], name="ut"),
+                hist.axis.Variable(
+                    [0, 0.003, 0.005, 0.007, 0.01, 0.015, 0.02, 0.03, 0.05, 0.07, 0.1, 0.15, 0.2, 0.3, 0.4, 0.6, 1.0, 2.0, 3.0, 4.0, 5.0],
+                    name="dRll",
+                    underflow=False,
+                ),
+                hist.axis.Variable(
+                    [0, 0.01, 0.02, 0.03, 0.04, 0.06, 0.08, 0.1, 0.15, 0.2, 0.3, 0.5, 0.7, 1.0, 1.5],
+                    name="ptRatio",
+                    underflow=False,
+                ),
+                axis_passMT,
+                axis_passTrigger,
+                axis_passIso,
+                hist.axis.Variable(
+                    [0.19, 2, 2.7, 3.4, 8.5, 10.5, 11.5, 50, 60, 128],
+                    name="mll",
+                    underflow=False,
+                    overflow=False,
+                ),
+            ]
+            df = df.Define("effPairMassOnly", "effGenPair[1] > 0 ? effGenPair[4] : 0.")
+            cols_WeffMC_kinDR = [
+                "goodMuons_eta0",
+                "goodMuons_pt0",
+                "goodMuons_uTpair0",
+                "effPairDR",
+                "effPtRatio",
+                "passMT",
+                "passTrigger",
+                "passIso",
+                "effPairMassOnly",
+            ]
+            cols_WeffMC_kin = [
+                "goodMuons_eta0",
+                "goodMuons_pt0",
+                "goodMuons_uTpair0",
+                "effOniumProd",
+                "passMT",
+                "passTrigger",
+                "passIso",
+                "effPairMass",
+            ]
+            for vetoName, invert in (("passVeto", False), ("failVeto", True)):
+                dfv = muon_selections.apply_low_mass_dimuon_veto(df, invert=invert)
+                results.append(
+                    dfv.HistoBoost(
+                        f"yieldsForWeffMC_kin_{vetoName}",
+                        axes_WeffMC_kin,
+                        [*cols_WeffMC_kin, "nominal_weight"],
+                    )
+                )
+                results.append(
+                    dfv.HistoBoost(
+                        f"yieldsForWeffMC_kinDR_{vetoName}",
+                        axes_WeffMC_kinDR,
+                        [*cols_WeffMC_kinDR, "nominal_weight"],
+                    )
+                )
+                results.append(
+                    dfv.HistoBoost(
+                        f"yieldsForWeffMC_{vetoName}",
+                        axes_WeffMC,
+                        [*cols_WeffMC, "nominal_weight"],
+                    )
+                )
+                results.append(
+                    dfv.HistoBoost(
+                        f"yieldsForWeffMC_utPair_{vetoName}",
+                        axes_WeffMC_pair,
+                        [*cols_WeffMC_pair, "nominal_weight"],
+                    )
+                )
+                results.append(
+                    dfv.HistoBoost(
+                        f"yieldsForWeffMC_cat_{vetoName}",
+                        axes_WeffMC_cat,
+                        [*cols_WeffMC_cat, "nominal_weight"],
+                    )
+                )
 
         if isWorZ:
             # for vertex efficiency plot in MC
