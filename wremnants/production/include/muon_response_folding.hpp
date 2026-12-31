@@ -36,7 +36,9 @@
 // are emitted as RVec columns, which HistoBoost fills directly into the
 // nominal histogram layout without zero-padding. In dilepton events, both
 // matched legs are folded in 1D (holding the partner leg at its realised
-// 4-momentum) and concatenated, which is exact to first order.
+// 4-momentum) and concatenated. This includes both first-order terms for
+// factorizable responses. The nominal event weight and recoil are held fixed;
+// inverse-probability weighting is capped for rare accepted fluctuations.
 
 namespace wrem {
 
@@ -93,8 +95,8 @@ struct FoldedTrajectory {
 
 // Realised weight of the contributing leg(s) of an event:
 // 1 * nominal_weight for a matched W muon; 2 * nominal_weight when both Z legs
-// contribute (1 * nominal_weight when only one does). Matches the sum of
-// FoldedNominalHelper over the trajectory so E[M] = F per bin.
+// contribute (1 * nominal_weight when only one does). For IPW, the sum of
+// FoldedNominalHelper equals this weight per leg times Pwin/max(Pwin, floor).
 inline double folded_matched_weight(const FoldedTrajectory &traj,
                                     const double nominal_weight) {
   return traj.n_contributing > 0 ? traj.n_contributing * nominal_weight : 0.;
@@ -317,51 +319,45 @@ struct DileptonLegKin {
     return 0.5 * std::log(plus / minus);
   }
 
-  // Exact root of yll_at(x) = y_target inside (x_lo, x_hi), or -1 if none.
-  double x_of_yll(const double y_target, const double x_lo,
-                  const double x_hi) const {
-    const double y_lo = yll_at(x_lo);
-    const double y_hi = yll_at(x_hi);
-    if (!((y_target > y_lo && y_target < y_hi) ||
-          (y_target < y_lo && y_target > y_hi))) {
-      return -1.;
-    }
-    // Exact massless formula as initial seed, safeguarded by bisection.
-    double lo = x_lo;
-    double hi = x_hi;
-    const bool inc = y_hi > y_lo;
-    double x = 0.5 * (lo + hi);
-    const double denom = std::sinh(y_target - eta_l);
-    if (std::abs(denom) > 1e-12) {
-      const double x0 = pt_p * std::sinh(eta_p - y_target) / denom;
-      if (x0 > lo && x0 < hi) {
-        x = x0;
+  // With massive legs, yll(x) can cross a bin edge twice at almost equal
+  // pseudorapidities. Use v = E_l + x cosh_l, so E_l - x cosh_l = m^2/v.
+  // Then pz cosh(y) - E sinh(y) = 0 gives a v^2 + 2 b v + c = 0 without
+  // squaring the equation. Keep only physical v and return x in ascending
+  // order.
+  int x_of_yll_roots(const double y, const double x_lo, const double x_hi,
+                     double roots[2]) const {
+    if (y < std::min({0., eta_l, eta_p}) || y > std::max({0., eta_l, eta_p}))
+      return 0;
+    const double m2 = kMuonMass * kMuonMass;
+    const double dE_p = m2 / (E_p + pt_p * std::cosh(eta_p));
+    const double a = std::sinh(eta_l - y);
+    const double b =
+        cosh_l * (pt_p * std::sinh(eta_p - y) - dE_p * std::sinh(y));
+    const double c = -m2 * std::sinh(eta_l + y);
+    const double disc = b * b - a * c;
+    if (!(disc > 0.))
+      return 0;
+    const double q = -b - std::copysign(std::sqrt(disc), b);
+    int n = 0;
+    auto add_root = [&](double v) {
+      if (v > kMuonMass) {
+        const double x = 0.5 * (v - m2 / v) / cosh_l;
+        if (x > x_lo && x < x_hi)
+          roots[n++] = x;
       }
-    }
-    for (int it = 0; it < 6; ++it) {
-      const double E_l = std::hypot(x * cosh_l, kMuonMass);
-      const double pz_l = x * sinh_l;
-      const double E = E_l + E_p;
-      const double pz = pz_l + pz_p;
-      const double f = 0.5 * std::log((E + pz) / (E - pz)) - y_target;
-      if (std::abs(f) < 1e-12) {
-        break;
-      }
-      if ((f < 0.) == inc) {
-        lo = x;
-      } else {
-        hi = x;
-      }
-      // d(yll)/dx = (E * dpz/dx - pz * dE/dx) / (E^2 - pz^2)
-      const double dE = x * cosh_l * cosh_l / E_l;
-      const double df = (E * sinh_l - pz * dE) / (E * E - pz * pz);
-      double xn = (std::abs(df) > 1e-15) ? (x - f / df) : 0.5 * (lo + hi);
-      if (!(xn > lo && xn < hi)) {
-        xn = 0.5 * (lo + hi);
-      }
-      x = xn;
-    }
-    return x;
+    };
+    if (a != 0.)
+      add_root(q / a);
+    add_root(c / q); // also handles the linear case a = 0
+    if (n == 2 && roots[0] > roots[1])
+      std::swap(roots[0], roots[1]);
+    return n;
+  }
+
+  // First crossing inside (x_lo, x_hi), or -1 if none.
+  double x_of_yll(const double y, const double x_lo, const double x_hi) const {
+    double roots[2];
+    return x_of_yll_roots(y, x_lo, x_hi, roots) ? roots[0] : -1.;
   }
 };
 
@@ -388,11 +384,14 @@ public:
       const std::vector<int> &axis_kinds,
       const std::vector<std::vector<double>> &axis_edges, const double mtw_min,
       const double iso_thresh, const bool ipw, const double pwindow_floor,
-      const bool mt_fixed_recoil = true)
+      const bool mt_fixed_recoil = true, const double dphi_min = 0.)
       : response_(response.response_ptr()), pt_min_(pt_min), pt_max_(pt_max),
         axis_edges_(axis_edges), mtw_min_(mtw_min), iso_thresh_(iso_thresh),
         ipw_(ipw), pwindow_floor_(pwindow_floor),
-        mt_fixed_recoil_(mt_fixed_recoil) {
+        mt_fixed_recoil_(mt_fixed_recoil), dphi_min_(dphi_min) {
+    if (!(dphi_min_ >= 0. && dphi_min_ < std::acos(-1.))) {
+      throw std::runtime_error("FoldedWTrajectoryHelper: invalid dphi cut");
+    }
     if (!(pt_min_ > 0.) || !(pt_max_ > pt_min_)) {
       throw std::runtime_error("FoldedWTrajectoryHelper: invalid pt window");
     }
@@ -430,9 +429,23 @@ public:
                              ? double(relIso) * double(recPt)
                              : 0.;
 
+    // MET has components (-(x + u_para), u_perp) at fixed recoil.
+    // |dphi(mu,MET)| > alpha therefore imposes a lower bound on x.
+    // Apply it before computing both the knots and the window probability.
+    double x_lo = pt_min_;
+    if (dphi_min_ > 0.) {
+      if (mt_fixed_recoil_) {
+        x_lo = std::max(x_lo, -u_para - std::abs(u_perp) / std::tan(dphi_min_));
+        if (x_lo >= pt_max_)
+          return traj;
+      } else if (std::cos(dphi) >= std::cos(dphi_min_)) {
+        return traj;
+      }
+    }
+
     std::vector<double> knots;
     knots.reserve(64);
-    knots.push_back(pt_min_);
+    knots.push_back(x_lo);
     knots.push_back(pt_max_);
 
     auto add_mt_crossing = [&](const double c) {
@@ -444,7 +457,7 @@ public:
       } else if (mt0 > 0.) {
         xc = double(recPt) * (c / mt0) * (c / mt0);
       }
-      if (xc > pt_min_ && xc < pt_max_) {
+      if (xc > x_lo && xc < pt_max_) {
         knots.push_back(xc);
       }
     };
@@ -452,7 +465,7 @@ public:
       if (!(tau > 0.) || !std::isfinite(tau) || !(i_abs > 0.))
         return;
       const double xc = i_abs / tau;
-      if (xc > pt_min_ && xc < pt_max_) {
+      if (xc > x_lo && xc < pt_max_) {
         knots.push_back(xc);
       }
     };
@@ -461,7 +474,7 @@ public:
       switch (axis_kinds_[a]) {
       case FoldedWAxisKind::PT:
         for (double e : axis_edges_[a]) {
-          if (e > pt_min_ && e < pt_max_)
+          if (e > x_lo && e < pt_max_)
             knots.push_back(e);
         }
         break;
@@ -540,6 +553,7 @@ private:
   bool ipw_;
   double pwindow_floor_;
   bool mt_fixed_recoil_;
+  double dphi_min_;
 };
 
 // ---------------------------------------------------------------------------
@@ -704,28 +718,22 @@ public:
           break;
         }
         case FoldedZAxisKind::YLL:
+        case FoldedZAxisKind::ABSYLL: {
+          const bool absolute = axis_kinds_[a] == FoldedZAxisKind::ABSYLL;
+          auto add_y_crossings = [&](double y) {
+            double roots[2];
+            const int n = kin.x_of_yll_roots(y, x_lo, x_hi, roots);
+            knots.insert(knots.end(), roots, roots + n);
+          };
           for (double y : axis_edges_[a]) {
-            if (!std::isfinite(y))
+            if (!std::isfinite(y) || (absolute && y < 0.))
               continue;
-            const double xc = kin.x_of_yll(y, x_lo, x_hi);
-            if (xc > x_lo && xc < x_hi)
-              knots.push_back(xc);
+            add_y_crossings(y);
+            if (absolute && y > 0.)
+              add_y_crossings(-y);
           }
           break;
-        case FoldedZAxisKind::ABSYLL:
-          for (double y : axis_edges_[a]) {
-            if (!(y >= 0.) || !std::isfinite(y))
-              continue;
-            const double x1 = kin.x_of_yll(y, x_lo, x_hi);
-            if (x1 > x_lo && x1 < x_hi)
-              knots.push_back(x1);
-            if (y > 0.) {
-              const double x2 = kin.x_of_yll(-y, x_lo, x_hi);
-              if (x2 > x_lo && x2 < x_hi)
-                knots.push_back(x2);
-            }
-          }
-          break;
+        }
         case FoldedZAxisKind::PT_FIRST:
           if (l == 0) {
             for (double e : axis_edges_[a]) {

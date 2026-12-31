@@ -226,6 +226,11 @@ jobs:
           submodules: 'recursive'
           lfs: 'true'
 
+      - name: Check muon response folding
+        run: |
+          scripts/ci/run_with_singularity.sh scripts/ci/setup_and_run_python.sh scripts/tests/test_muon_response_folding.py
+          scripts/ci/run_with_singularity.sh scripts/ci/setup_and_run_python.sh scripts/tests/test_folded_response_templates.py
+
       # run this with --analysiMode theoryAgnosticNormVar --poiAsNoi since it only adds one histogram without changing anything else
       - name: wmass analysis
         run: >-

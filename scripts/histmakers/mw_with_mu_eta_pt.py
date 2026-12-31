@@ -137,6 +137,12 @@ parser.add_argument(
     help="Scale fraction of DY background that should receive veto SF by this amount. Negative values do nothing",
 )
 parser.add_argument(
+    "--muonResponseFoldedFixedMET",
+    action="store_true",
+    help="Diagnostic for --muonResponseFolded. Keep the MET vector fixed while "
+    "varying the reconstructed muon pT. The default keeps the hadronic recoil fixed.",
+)
+parser.add_argument(
     "--addAxisSignUt",
     action="store_true",
     help="Add another fit axis with the sign of the uT recoil projection",
@@ -176,6 +182,7 @@ if args.recoilQtMax is not None and args.recoilQtMax <= 0:
     args.recoilQtMax = None
 
 logger = logging.setup_logger(__file__, args.verbose, args.noColorLogger)
+muon_calibration.validate_folded_response_args(args)
 
 useGlobalOrTrackerVeto = args.useGlobalOrTrackerVeto
 
@@ -194,16 +201,6 @@ if args.useRefinedVeto and args.useGlobalOrTrackerVeto:
 
 if args.dxybsVeto > 0 and args.dxybsVeto < args.dxybs:
     raise ValueError("When using together '--dxybsVeto X --dxybs Y' it must be X > Y.")
-
-if args.muonResponseFolded and (
-    args.muonScaleVariation != "smearingWeightsSplines"
-    or args.muonResponseSplines != "quantile"
-    or args.noSmearing
-):
-    raise ValueError(
-        "Option --muonResponseFolded needs '--muonScaleVariation smearingWeightsSplines' "
-        "and '--muonResponseSplines quantile' (and the smearing, no --noSmearing)."
-    )
 
 if args.unfolding or args.theoryAgnostic:
     if args.theoryAgnostic:
@@ -2049,6 +2046,7 @@ def build_graph(df, dataset):
             #
 
     # add filter of deltaPhi(muon,met) before other histograms (but after histogram mTStudyForFakes)
+    dphiMuonMetCut = 0.0
     if args.dphiMuonMetCut > 0.0 and not args.makeMCefficiency:
         dphiMuonMetCut = args.dphiMuonMetCut * np.pi
         df = df.Filter(
@@ -2639,6 +2637,9 @@ def build_graph(df, dataset):
                     pt_range=(args.pt[1], args.pt[2]),
                     mtw_min=mtw_min,
                     iso_thresh=args.isolationThreshold,
+                    dphi_min=dphiMuonMetCut,
+                    mt_fixed_recoil=not args.muonResponseFoldedFixedMET,
+                    fixed_iso=args.muonResponseFoldedFixedIso,
                     storage_type=storage_type,
                 )
                 if args.validationHists:

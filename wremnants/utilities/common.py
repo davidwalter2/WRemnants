@@ -108,6 +108,11 @@ muonEfficiency_standaloneNumberOfValidHits = (
 )
 
 
+# Below this acceptance the selected-event correction is capped. A 5% floor
+# biases the first W pT bin. At 0.1% the derivative is close to the uncapped
+# estimate, while the inverse probability cannot exceed 1000.
+muon_response_pwindow_floor = 0.001
+
 # nominal histogram with an extra MC-stat fold axis (histmaker --mcStatFolds),
 # read by setupRabbit.py --mcStatFolds
 mc_stat_fold_axis_name = "mcStatFold"

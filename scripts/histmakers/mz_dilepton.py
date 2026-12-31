@@ -157,6 +157,7 @@ parser = parsing.set_parser_default(
 args = parser.parse_args()
 
 logger = logging.setup_logger(__file__, args.verbose, args.noColorLogger)
+muon_calibration.validate_folded_response_args(args)
 
 if args.responseGenBinning != "none" and not args.unfolding:
     raise ValueError("--responseGenBinning needs --unfolding")
@@ -214,16 +215,6 @@ datasets = getDatasets(
 )
 
 # dilepton invariant mass cuts
-if args.muonResponseFolded and (
-    args.muonScaleVariation != "smearingWeightsSplines"
-    or args.muonResponseSplines != "quantile"
-    or args.noSmearing
-):
-    raise ValueError(
-        "Option --muonResponseFolded needs '--muonScaleVariation smearingWeightsSplines' "
-        "and '--muonResponseSplines quantile' (and the smearing, no --noSmearing)."
-    )
-
 mass_min, mass_max = binning.get_default_mz_window()
 
 ewMassBins = binning.make_bw_binning(mass=91.1535, width=2.4932, initialStep=0.010)
@@ -1647,7 +1638,13 @@ def build_graph(df, dataset):
                         first_muon="trigMuons",
                         second_muon="nonTrigMuons",
                         iso_branch=isoBranch,
-                        iso_modes=(args.muonIsolation[0], args.muonIsolation[1]),
+                        # With fixed relative isolation, selected legs satisfy
+                        # the same isolation requirement along the full path.
+                        iso_modes=(
+                            (0, 0)
+                            if args.muonResponseFoldedFixedIso
+                            else args.muonIsolation
+                        ),
                         iso_thresh=isoThreshold,
                         base_name="nominal",
                     )

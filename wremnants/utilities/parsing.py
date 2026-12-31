@@ -1066,11 +1066,17 @@ def add_muon_response_folded_args(parser):
         "'--muonResponseSplines quantile')",
     )
     parser.add_argument(
+        "--muonResponseFoldedFixedIso",
+        action="store_true",
+        help="Diagnostic for --muonResponseFolded. Keep the stored relative isolation "
+        "fixed when varying reconstructed muon pT, including the Z isolation selection.",
+    )
+    parser.add_argument(
         "--muonResponseFoldedPWindowFloor",
         type=float,
-        default=0.05,
-        help="Floor of the probability to fall inside the acceptance window in the "
-        "inverse-probability weight of the folded templates; 0 or a negative value disables "
-        "the weighting",
+        default=common.muon_response_pwindow_floor,
+        help="Use 1/max(P_window, floor) for selected muons (default %(default)s). "
+        "A positive floor suppresses contributions below it. A nonpositive value "
+        "disables inverse-probability weighting completely.",
     )
     return parser
