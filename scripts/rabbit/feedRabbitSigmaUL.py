@@ -62,8 +62,8 @@ def make_parser():
     parser.add_argument(
         "--channelSigmaUL",
         nargs="+",
-        default=["ch0_masked"],
-        help="Channel name for the sigmaUL distribution inside the selected fit-result mapping.",
+        default=None,
+        help="Channel in the fit-result mapping (default chZ_masked, or ch0_masked for legacy fits).",
     )
     parser.add_argument(
         "--pseudodataGenerator",

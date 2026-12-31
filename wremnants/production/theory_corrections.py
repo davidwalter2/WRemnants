@@ -26,8 +26,12 @@ def _checked_index_expr(expr):
     return re.sub(r"\[(\d+)\]", r".at(\1)", expr)
 
 
-def expand_pdf_entries(pdf, alphas=False, renorm=False):
-    info = theory_utils.pdfMap[pdf]
+def expand_pdf_entries(pdf, alphas=False, renorm=False, dataset_name=None):
+    # the samples of 2026 store the PDF sets in other LHEPdfWeightAltSet branches
+    if dataset_name in theory_utils.private2026_pdf_datasets:
+        info = theory_utils.pdfMap_private2026[pdf]
+    else:
+        info = theory_utils.pdfMap[pdf]
     first_entry = info.get("first_entry", 0)
     pdfBranch = info["branch"]
     if alphas:
@@ -51,6 +55,7 @@ def expand_pdf_entries(pdf, alphas=False, renorm=False):
 
 def make_theory_corr_weight_info(pdf, *, alphas=False, renorm=False):
     return {
+        "pdf": pdf,
         "weights": expand_pdf_entries(pdf, alphas=alphas, renorm=renorm),
         "renorm": renorm,
         "alphas": alphas,
@@ -346,7 +351,7 @@ def define_theory_corr(df, dataset_name, helpers, generators, modify_central_wei
                 ],
             )
         else:
-            df = define_theory_corr_weight_column(df, generator)
+            df = define_theory_corr_weight_column(df, generator, dataset_name)
             df = df.Define(
                 f"{generator}Weight_tensor",
                 helper,
@@ -369,9 +374,17 @@ def define_theory_corr(df, dataset_name, helpers, generators, modify_central_wei
     return df
 
 
-def define_theory_corr_weight_column(df, generator):
+def define_theory_corr_weight_column(df, generator, dataset_name=None):
     if generator in theory_corr_weight_map:
-        values = theory_corr_weight_map[generator]["weights"]
+        info = theory_corr_weight_map[generator]
+        values = info["weights"]
+        if "pdf" in info:
+            values = expand_pdf_entries(
+                info["pdf"],
+                alphas=info["alphas"],
+                renorm=info["renorm"],
+                dataset_name=dataset_name,
+            )
         df = df.Define(
             f"{generator}_corr_weight",
             f"Eigen::TensorFixedSize<double, Eigen::Sizes<{len(values)}>> res; "

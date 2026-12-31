@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import math
+import os
 import re
 import sys
 
@@ -31,6 +32,7 @@ from wremnants.postprocessing.syst_tools import (
 )
 from wremnants.production import helicity_utils, muon_efficiencies_insitu
 from wremnants.utilities import binning, common, parsing, theory_utils
+from wremnants.utilities.io_tools import base_io
 from wums import boostHistHelpers as hh
 from wums import logging, output_tools
 
@@ -866,8 +868,10 @@ def make_parser(parser=None, argv=None):
         action="store_true",
         help="Correlate the signal MC stat uncertainty between the reco bins and the gen bins of the "
         "unfolding (masked channel): the gen-level yields move with the MC-stat parameters of the reco "
-        "bins their events end up in (beta variations). Needs the reco fit in the variables of the gen "
-        "fit, and rabbit_fit.py --binByBinStatMode full.",
+        "bins their events end up in (beta variations). Uses the fitted reco bins, including "
+        "in-situ efficiency fail categories. Requires theory-weight response histograms "
+        "without helicitySig and a single-device rabbit_fit.py --binByBinStatMode full. "
+        "Reco-only weights are approximated by their mean within each reco bin.",
     )
     parser.add_argument(
         "--minnloScaleUnc",
@@ -1173,6 +1177,13 @@ def make_parser(parser=None, argv=None):
         "categories (failIso, failHLT, failID).",
     )
     parser.add_argument(
+        "--nonpromptTopOnly",
+        action="store_true",
+        help="Apply the per-channel Top normalization in failIso, failHLT and failID "
+        "only to nonprompt pairs. For inclusive Top templates this requires "
+        "histograms produced with --splitPromptNonprompt.",
+    )
+    parser.add_argument(
         "--logNormalWmunu",
         default=0,
         type=float,
@@ -1378,6 +1389,17 @@ def make_parser(parser=None, argv=None):
         "written without folds.",
     )
     parser.add_argument(
+        "--mcStatFoldsShared",
+        type=str,
+        nargs="+",
+        default=[],
+        metavar="REGEX",
+        help="With --mcStatFolds: share the systematic variations with a name matching "
+        "one of these regular expressions across the folds (the variation of the full "
+        "sample in every fold), so that their template noise is not de-biased, e.g. "
+        "'(Resolution|Scale)\\w*_correction_' for the muon response variations.",
+    )
+    parser.add_argument(
         "--angularCoeffs",
         action="store_true",
         help="convert helicity cross sections to angular coefficients",
@@ -1473,10 +1495,11 @@ def muon_response_hist(datagroups, args, base):
         for v in datagroups.results.values()
         if isinstance(v, dict) and "output" in v
     ]
-    with_point = [o for o in outputs if f"nominal_{base}_responseWeights" in o]
-    if not with_point or any(f"nominal_{name}" not in o for o in with_point):
+    channel = datagroups.nominalName
+    with_point = [o for o in outputs if f"{channel}_{base}_responseWeights" in o]
+    if not with_point or any(f"{channel}_{name}" not in o for o in with_point):
         raise ValueError(
-            f"--muonResponseFolded: nominal_{name} is missing in the input; run the "
+            f"--muonResponseFolded: {channel}_{name} is missing in the input; run the "
             "histmaker with --muonResponseFolded"
         )
     return name
@@ -1517,6 +1540,110 @@ def _insitu_ss_rebin(h, cat):
         if "charge" in h.axes.name:
             h = hh.rebinHist(h, "charge", np.array([-2.0, 2.0]))
     return h
+
+
+def _unfolding_inputs(args):
+    """Resolve masked channels, generator axes, scale maps and nominal input indices.
+
+    The masked channel holds the gen-level yields of W or Z, so there is one per boson.
+    The in-situ efficiency fail categories contain the same Z bosons as the nominal
+    channel and get None. Several measurements of the same boson (e.g. electron and muon
+    channel) are numbered by their input."""
+    labels, gen_axes, sources = [], [], []
+    maps = list(args.unfoldingScalemap)
+    ninputs = len(args.inputFile)
+    if args.genAxes and len(args.genAxes) != ninputs:
+        raise ValueError("--genAxes needs one entry per input file")
+    if len(maps) > ninputs:
+        raise ValueError("More --unfoldingScalemap entries than inputs")
+    maps.extend([None] * (ninputs - len(maps)))
+    metadata = {}
+    for i, ifile in enumerate(args.inputFile):
+        if ifile not in metadata:
+            metadata[ifile] = base_io.get_metadata(ifile)
+        meta = metadata[ifile]
+        mode = common.analysis_label(os.path.basename(meta["command"].split()[0]))
+        axes = (
+            args.genAxes[i].split("-")
+            if args.genAxes and args.genAxes[i] != "None"
+            else meta["args"]["unfoldingAxes"]
+        )
+        if (
+            getattr(args, "correlateSignalMCstat", False)
+            and "helicitySig" in meta["args"]["unfoldingAxes"]
+        ):
+            raise ValueError(
+                "--correlateSignalMCstat requires response histograms produced without helicitySig"
+            )
+        base = args.baseName[0] if len(args.baseName) == 1 else args.baseName[i]
+        source = i
+        if args.muonInsituEfficiency and base in ("failIso", "failHLT", "failID"):
+            matches = [
+                j
+                for j, label in enumerate(labels)
+                if label == "Z" and args.inputFile[j] == ifile
+            ]
+            if len(matches) != 1:
+                raise ValueError(
+                    f"Expected one nominal Z input for {ifile} before its {base} category"
+                )
+            source = matches[0]
+            if axes != gen_axes[source] or maps[i] not in (None, maps[source]):
+                raise ValueError(
+                    f"{base} and nominal Z must use the same --genAxes and --unfoldingScalemap"
+                )
+            maps[i] = maps[source]
+            labels.append(None)
+        else:
+            is_w = mode.startswith("w") or (
+                mode == "vgen" and any("W" in x for x in args.filterProcGroups)
+            )
+            labels.append("W" if is_w else "Z")
+        sources.append(source)
+        gen_axes.append(axes)
+    if args.unfoldSimultaneousWandZ and (
+        labels.count("Z") != 1
+        or "W" not in labels
+        or labels.index("Z") > labels.index("W")
+    ):
+        raise ValueError(
+            "--unfoldSimultaneousWandZ needs exactly one nominal Z input before W"
+        )
+    if args.unfoldSimultaneousWandZ:
+        z = metadata[args.inputFile[labels.index("Z")]]["args"]
+        for i, label in enumerate(labels):
+            if label != "W":
+                continue
+            w = metadata[args.inputFile[i]]["args"]
+            if w.get("noUnfoldingZ"):
+                raise ValueError(
+                    "--unfoldSimultaneousWandZ needs W input produced without --noUnfoldingZ"
+                )
+            if "unfoldingAxesZ" in w and w["unfoldingAxesZ"] != z["unfoldingAxes"]:
+                raise ValueError(
+                    "Produce W with --unfoldingAxesZ matching the dilepton --unfoldingAxes"
+                )
+            if w.get("unfoldingInclusive", False) != z.get("unfoldingInclusive", False):
+                raise ValueError("W and Z must agree on --unfoldingInclusive")
+            if not w.get("unfoldingInclusive") and "pt" in w and "pt" in z:
+                w_range = w.get("unfoldingPtZ") or w["pt"][1:]
+                if tuple(w_range) != tuple(z["pt"][1:]):
+                    raise ValueError(
+                        f"The Z fiducial pt ranges differ. Produce W with --unfoldingPtZ {z['pt'][1]} {z['pt'][2]}"
+                    )
+    names = []
+    for i, label in enumerate(labels):
+        if label is None:
+            names.append(None)
+            continue
+        index = i if labels.count(label) > 1 else None
+        names.append(
+            tuple(
+                rabbit_helpers.masked_channel_name(label, index, full=full)
+                for full in (False, True)
+            )
+        )
+    return names, gen_axes, maps, sources
 
 
 def _insitu_fail_hist_name(hist_args, category, is_ss):
@@ -1583,9 +1710,11 @@ def setup(
     base_group=None,
     unfolding_with_flow=False,
     insitu_os_channel=None,
+    reco_channel=None,
 ):
     is_insitu_ss = insitu_os_channel is not None
-    isUnfolding = args.analysisMode == "unfolding"
+    # the same-sign control regions have no signal to unfold
+    isUnfolding = args.analysisMode == "unfolding" and not is_insitu_ss
     isTheoryAgnostic = args.analysisMode in [
         "theoryAgnosticNormVar",
         "theoryAgnosticPolVar",
@@ -1674,9 +1803,13 @@ def setup(
 
     datagroups.fit_axes = fitvar
     datagroups.channel = channel
+    datagroups.recoChannel = reco_channel
     # MC-stat fold templates (two-half / k-fold de-biasing in rabbit), not for the
     # masked gen-level channels
     datagroups.mcStatFolds = 0 if datagroups.xnorm else args.mcStatFolds
+    datagroups.mcStatFoldsSharedPatterns = [
+        re.compile(r) for r in args.mcStatFoldsShared
+    ]
 
     # older histmakers stored the open ended ABCD regions in the overflow bins, which
     # can not be used in the fit, turn them into explicit bins with an infinite outer edge
@@ -2388,7 +2521,7 @@ def setup(
             decorwidth=decorwidth,
         )
 
-    if args.muonInsituEfficiency and not stat_only:
+    if args.muonInsituEfficiency and not stat_only and not datagroups.xnorm:
         # in-situ ID/HLT/Iso efficiency Chebyshev coefficients as unconstrained
         # nuisances; names are channel independent so they correlate across the
         # 4 category channels (the cross-category in-situ constraint)
@@ -2448,32 +2581,6 @@ def setup(
             False,
         )
         muRmuFPolVar_helper.add_theoryAgnostic_uncertainty()
-
-    if args.correlateSignalMCstat and datagroups.xnorm and args.fitresult is None:
-        # use variations from reco histogram and apply them to xnorm
-        source = (
-            "nominal",
-            f"{inputBaseName.replace('_full','')}_yieldsUnfolding_theory_weight",
-        )
-        # need to find the reco variables that correspond to the reco fit, reco fit must be done with variables in same order as gen bins
-        gen2reco = {
-            "qGen": "charge",
-            "ptGen": "pt",
-            "absEtaGen": "eta",
-            "qVGen": "charge",
-            "ptVGen": "ptll",
-            "absYVGen": "yll",
-        }
-        recovar = [gen2reco[v] for v in fitvar]
-
-        rabbit_helpers.add_explicit_BinByBinStat(
-            datagroups,
-            recovar,
-            samples="signal_samples",
-            wmass=wmass,
-            source=source,
-            label=label,
-        )
 
     if args.addBSMMixing is not None and wmass:
         # add BSM sample as variation on top of SM W
@@ -3048,6 +3155,41 @@ def setup(
                 present = [p for p in procs if datagroups.hasProcess(p)]
                 if not present or norm == 0 or abs(norm) == 1.0:
                     continue
+                if (
+                    args.nonpromptTopOnly
+                    and syst_name == "Top"
+                    and present == ["Top"]
+                    and inputBaseName in ("failIso", "failHLT", "failID")
+                ):
+                    # only pairs with a nonprompt muon, the prompt ones are
+                    # covered by the shared cross section and theory variations
+                    prompt_hist = common.hist_name(hist_base, syst="prompt")
+                    if groupsWithHist(prompt_hist).count("Top"):
+                        datagroups.addSystematic(
+                            "prompt",
+                            name=f"CMS_{syst_name}_{cat_tag}",
+                            processes=present,
+                            groups=[
+                                "CMS_background",
+                                "CMS_background_perChannel",
+                                "experiment",
+                                "expNoLumi",
+                                "expNoCalib",
+                            ],
+                            systAxes=[],
+                            passToFakes=passSystToFakes,
+                            noi=norm < 0,
+                            noConstraint=norm < 0,
+                            mirror=True,
+                            action=rabbit_helpers.scale_remainder,
+                            actionArgs=dict(scale=abs(norm)),
+                            actionRequiresNomi=True,
+                        )
+                        continue
+                    raise ValueError(
+                        f"--nonpromptTopOnly needs {prompt_hist} for every Top sample. "
+                        "Produce it with --splitPromptNonprompt."
+                    )
                 datagroups.addNormSystematic(
                     name=f"CMS_{syst_name}_{cat_tag}",
                     processes=present,
@@ -4384,6 +4526,13 @@ if __name__ == "__main__":
     isTheoryAgnosticPolVar = args.analysisMode == "theoryAgnosticPolVar"
     isPoiAsNoi = (isUnfolding or isTheoryAgnostic) and args.poiAsNoi
 
+    if isUnfolding and args.unfoldSimultaneousWandZ and not args.poiAsNoi:
+        parser.error("--unfoldSimultaneousWandZ requires --poiAsNoi")
+    if args.correlateSignalMCstat and args.fitresult is not None:
+        parser.error(
+            "--correlateSignalMCstat needs reconstructed event counts, not --fitresult"
+        )
+
     if isUnfolding and "xsec" in args.noi:
         raise ValueError(
             "Options unfolding and fitting the xsec are incompatible. Please choose one or the other"
@@ -4483,17 +4632,22 @@ if __name__ == "__main__":
             sf_file=args.insituSFFile,
         )
 
-    dgs = {}  # keep datagroups for across channel definitions
+    if isUnfolding:
+        masked_channels, unfolding_axes, scalemaps, nominal_inputs = _unfolding_inputs(
+            args
+        )
+
+    z_input = None
+    z_nominal = None
     os_fail_channels = {}
     outnames = []
     # loop over all files
+    gen_datagroups = {}  # datagroups of the masked gen channels per input
     for i, ifile in enumerate(args.inputFile):
         fitvar = args.fitvar[i].split("-")
-        genvar = (
-            args.genAxes[i].split("-")
-            if hasattr(args, "genAxes") and len(args.genAxes)
-            else None
-        )
+        genvar = None
+        if isTheoryAgnostic and args.genAxes:
+            genvar = args.genAxes[i].split("-")
         iBaseName = args.baseName[0] if len(args.baseName) == 1 else args.baseName[i]
         iLumiScale = (
             args.lumiScale[0] if len(args.lumiScale) == 1 else args.lumiScale[i]
@@ -4506,10 +4660,10 @@ if __name__ == "__main__":
         else:
             fitresult_data = None
 
-        if args.analysisMode == "unfolding" and len(args.unfoldingScalemap) > i:
-            unfolding_scalemap = args.unfoldingScalemap[i]
-        else:
-            unfolding_scalemap = None
+        unfolding_scalemap = None
+        if isUnfolding:
+            genvar = unfolding_axes[i]
+            unfolding_scalemap = scalemaps[i]
 
         datagroups = setup(
             writer,
@@ -4574,7 +4728,7 @@ if __name__ == "__main__":
                 base_group=bsm_signal,
             )
 
-        if isUnfolding:
+        if isUnfolding and masked_channels[i] is not None:
             # add masked channel
             datagroups_xnorm = setup(
                 writer,
@@ -4585,10 +4739,12 @@ if __name__ == "__main__":
                 genvar,
                 genvar=genvar,
                 stat_only=args.doStatOnly or args.doStatOnlyMasked,
-                channel=f"{channel}_masked",
+                channel=masked_channels[i][0],
+                reco_channel=channel,
                 unfolding_scalemap=unfolding_scalemap,
                 unfolding_with_flow=args.unfoldingWithFlow,
             )
+            gen_datagroups[i] = [datagroups_xnorm]
 
             if args.unfoldingFullPhaseSpace:
                 # add masked channel in full phase space
@@ -4601,38 +4757,79 @@ if __name__ == "__main__":
                     genvar,
                     genvar=genvar,
                     stat_only=args.doStatOnly or args.doStatOnlyMasked,
-                    channel=f"{channel}_full_masked",
+                    channel=masked_channels[i][1],
+                    reco_channel=channel,
                     unfolding_scalemap=unfolding_scalemap,
                     unfolding_with_flow=True,
                 )
+                gen_datagroups[i].append(datagroups_xnorm)
+
+            if datagroups.mode == "z_dilepton":
+                z_input, z_nominal = i, datagroups
 
             if args.unfoldSimultaneousWandZ and datagroups.mode == "w_mass":
                 # for simultaneous unfolding of W and Z we need to add the noi variations on the Z background in the single lepton channel
 
-                if "z_dilepton" not in dgs:
+                if z_input is None:
                     raise RuntimeError(
                         "Datagroup 'z_dilepton' not found but required for unfoldSimultaneousWandZ (CLA order matters: specify dilepton first and then single lepton)"
                     )
 
-                poi_axes = ["ptVGen", "absYVGen", "helicitySig"]
+                # the same gen axes as in the Z channel
+                poi_axes = unfolding_axes[z_input]
 
-                # we have to use the same scalemap as in the Z channel
-                scalemap = rabbit_helpers.get_scalemap(
-                    dgs["z_dilepton"],
-                    poi_axes,
-                    gen_level=args.unfoldingLevel,
-                )
+                # Use the nominal Z response or its explicit fit result, never a fail category.
+                scalemap = None
+                if scalemaps[z_input] is None:
+                    scalemap = rabbit_helpers.get_scalemap(
+                        z_nominal, poi_axes, gen_level=args.unfoldingLevel
+                    )
 
                 rabbit_helpers.add_noi_unfolding_variations(
                     datagroups,
                     "Z",
-                    True,
+                    # not for fakes that are determined in the fit
+                    args.fakeEstimation not in ["none"]
+                    and not args.skipSignalSystOnFakes
+                    and datagroups.fakeName in datagroups.groups,
                     poi_axes=poi_axes,
                     prior_norm=args.priorNormXsec,
                     scale_norm=args.scaleNormXsecHistYields,
                     gen_level=args.unfoldingLevel,
                     process="Zmumu",
                     scalemap=scalemap,
+                    fitresult=scalemaps[z_input],
+                    constrained="Zmumu" in args.constrainNOIs,
+                )
+
+                if args.correlateSignalMCstat:
+                    # Z events in the single lepton channel are part of the gen-level
+                    # yields of the Z too
+                    for gen_dg in gen_datagroups[z_input]:
+                        rabbit_helpers.add_explicit_BinByBinStat(
+                            datagroups,
+                            [],
+                            samples="Zmumu",
+                            source=(
+                                "nominal",
+                                f"{args.unfoldingLevel}_yieldsUnfolding_theory_weight",
+                            ),
+                            gen_datagroups=gen_dg,
+                        )
+
+        if isUnfolding and args.correlateSignalMCstat:
+            # Use the reco datagroups for all categories, including nominal:
+            # selections, rebinning and explicit flow bins must match the fit.
+            for gen_dg in gen_datagroups[nominal_inputs[i]]:
+                rabbit_helpers.add_explicit_BinByBinStat(
+                    datagroups,
+                    [],
+                    samples="signal_samples",
+                    source=(
+                        iBaseName,
+                        f"{args.unfoldingLevel}_yieldsUnfolding_theory_weight",
+                    ),
+                    gen_datagroups=gen_dg,
                 )
 
         outnames.append(
@@ -4644,7 +4841,6 @@ if __name__ == "__main__":
             )
         )
 
-        dgs[datagroups.mode] = datagroups
         if args.muonInsituEfficiency and iBaseName in ("failIso", "failHLT", "failID"):
             if args.insituMassFit:
                 _add_insitu_mass_fake(writer, datagroups, iBaseName, channel)

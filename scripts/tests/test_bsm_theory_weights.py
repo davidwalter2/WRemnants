@@ -7,7 +7,7 @@ import pytest
 import ROOT
 
 import narf
-from wremnants.production import theory_corrections
+from wremnants.production import systematics, theory_corrections
 from wremnants.utilities import samples, theory_utils
 
 narf.clingutils.Declare('#include "theoryTools.hpp"')
@@ -182,3 +182,102 @@ def test_define_central_pdf_weight_bsm_and_bounds():
     )
     with pytest.raises(Exception):
         df_bad.AsNumpy(["central_pdf_weight"])
+
+
+def _tensor_values(df, column):
+    values = df.Define(
+        "values",
+        f"std::vector<double>({column}.data(), {column}.data() + {column}.size())",
+    ).Take["std::vector<double>"]("values")
+    return list(values.GetValue()[0])
+
+
+@pytest.mark.parametrize(
+    "dataset, expected_first, expected_last",
+    [
+        ("Zmumu_2016PostVFP", 5.0, 3.0),
+        ("Ztautau10to50_2016PostVFP", 6.0, 2.0),
+    ],
+)
+def test_theory_corr_pdf_members_use_sample_offsets(
+    dataset, expected_first, expected_last
+):
+    generator = "scetlib_dyturbo_CT18Z_N3p0LL_N2LO_pdfvars"
+    df = ROOT.RDataFrame(1).Define("nominal_weight_uncorr", "2.0")
+    df = df.Define("central_pdf_weight", "0.5")
+    df = df.DefinePerSample("theory_weight_truncate", "10.")
+    # Both branches are valid. A wrong choice here silently changes the weights.
+    df = df.Define(
+        "LHEPdfWeightAltSet11",
+        "ROOT::RVecF v(126, 1.f); v.at(63) = 1.25f; v.at(121) = 0.75f; return v;",
+    ).Define(
+        "LHEPdfWeightAltSet13",
+        "ROOT::RVecF v(59, 1.f); v.at(0) = 1.5f; v.at(58) = 0.5f; return v;",
+    )
+    df = theory_corrections.define_theory_corr_weight_column(df, generator, dataset)
+    values = _tensor_values(df, f"{generator}_corr_weight")
+    assert values == [expected_first, *([4.0] * 57), expected_last]
+
+
+def test_theory_corr_weights_follow_the_pdf_layout_of_the_sample():
+    generator = "scetlib_dyturbo_CT18Z_N3p0LL_N2LO_pdfas"
+    df = ROOT.RDataFrame(1).Define("nominal_weight_uncorr", "2.0")
+    df = df.Define("central_pdf_weight", "1.0")
+    df = df.DefinePerSample("theory_weight_truncate", "10.")
+    # sample of 2026: central CT18Z and its alphaS variations in separate branches
+    for branch, val in ((11, 9.0), (13, 1.0), (14, 1.1), (17, 0.9)):
+        df = df.Define(
+            f"LHEPdfWeightAltSet{branch}", f"ROOT::VecOps::RVec<float>{{{val}f}}"
+        )
+    col = f"{generator}_corr_weight"
+    df_new = theory_corrections.define_theory_corr_weight_column(
+        df, generator, "Ztautau10to50_2016PostVFP"
+    )
+    vals = _tensor_values(df_new, col)
+    assert vals == pytest.approx([2.0, 2.2, 1.8], rel=1e-6)
+
+    # layout of the central samples does not fit
+    df_old = theory_corrections.define_theory_corr_weight_column(
+        df, generator, "Zmumu_2016PostVFP"
+    ).Define("w", f"{col}(0)")
+    with pytest.raises(Exception):
+        df_old.Sum("w").GetValue()
+
+
+def test_prepend_missing_weight():
+    vec = ROOT.VecOps.RVec("float")([2.0, 3.0])
+    assert list(ROOT.wrem.prepend_missing_weight(vec, 3)) == [1.0, 2.0, 3.0]
+    for n in (2, 4):
+        assert list(ROOT.wrem.prepend_missing_weight(vec, n)) == [2.0, 3.0]
+
+
+def _sin2theta_weights(dataset, size):
+    df = ROOT.RDataFrame(1).Define("nominal_weight", "2.0")
+    df = df.Define("MEParamWeight", "ROOT::RVecF(23, 1.f)")
+    df = df.Define("MEParamWeightAltSet1", "ROOT::RVecF(5, 1.f)")
+    weights = ", ".join(f"{i}.f" for i in range(2, 2 + size))
+    df = df.Define("MEParamWeightAltSet4", f"ROOT::RVecF{{{weights}}}")
+    df = systematics.define_mass_width_sin2theta_weights(df, dataset)
+    return _tensor_values(df, "sin2thetaWeight_tensor_wnom")
+
+
+@pytest.mark.parametrize(
+    "dataset",
+    ["Zmumu_2016PostVFP", "Ztautau_2016PostVFP", "Zmumu10to50_2016PostVFP"],
+)
+def test_sin2theta_restores_only_the_missing_first_weight(dataset):
+    assert _sin2theta_weights(dataset, 10) == list(range(2, 24, 2))
+    assert _sin2theta_weights(dataset, 11) == list(range(4, 26, 2))
+
+
+@pytest.mark.parametrize(
+    "dataset, size",
+    [
+        ("Zmumu_2016PostVFP", 9),
+        ("Zmumu_2018", 10),
+        ("Ztautau10to50_2016PostVFP", 10),
+    ],
+)
+def test_sin2theta_rejects_other_short_vectors(dataset, size):
+    with pytest.raises(Exception, match="vec_to_tensor_t.*exceeds vector size"):
+        _sin2theta_weights(dataset, size)

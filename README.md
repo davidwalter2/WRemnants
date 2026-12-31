@@ -138,6 +138,40 @@ The Upsilon states now have independent 30% normalization uncertainties by defau
 (`--logNormalUpsilon 1.3`). `--logNormalQuarkonia` sets the charmonium uncertainties
 only. To restore the former 10% Upsilon uncertainties, pass `--logNormalUpsilon 1.1`.
 
+### Simultaneous in-situ W and Z unfolding
+
+Use `--unfolding --poiAsNoi` in both histmakers. Match the W histmaker's
+Z response to the dilepton fiducial window and generator axes. For a
+dilepton fit in the default 26–65 GeV window without helicity splitting,
+pass `--unfoldingAxesZ ptVGen absYVGen --unfoldingPtZ 26 65` to
+`mw_with_mu_eta_pt.py`. Use `--noUnfoldingZ` for a W-only measurement
+that treats Z as an ordinary background. With `--sequentialEventLoops`,
+the histmakers write unscaled samples and Datagroups normalizes them.
+
+In `scripts/rabbit/setupRabbit.py`, pass
+`--analysisMode unfolding --poiAsNoi --unfoldSimultaneousWandZ`.
+List the nominal Z input first, then the same file for the in-situ fail
+categories, then W. Use the same Z generator axes and scale map for all
+Z categories. The masked channels are `chZ_masked` and `chW_masked`,
+with optional `chZ_full_masked` and `chW_full_masked`. Measurements with
+several nominal inputs of the same boson keep numbered names.
+Update explicit rabbit mappings in fit and plotting commands accordingly.
+
+* `--correlateSignalMCstat` needs response histograms without helicity
+  splitting. Use a dense card, a single device and
+  `--binByBinStatMode full` in rabbit. The covariance uses the sum of
+  squared generator weights in each migration bin and approximates
+  detector-only weights by their average in the reconstructed bin.
+  Use rabbit's prediction covariance for these cards. The independent-bin
+  efficiency comparison plotter rejects them.
+* Use `--mcStatFolds` separately from correlated signal MC statistics.
+  `--mcStatFoldsShared REGEX` shares matching variations across folds,
+  excluding their template noise from the fold correction.
+* To limit the per-channel Top normalization in fail categories to
+  nonprompt muons, produce the prompt component with
+  `--splitPromptNonprompt` and request `--nonpromptTopOnly` during setup.
+  The shared Top cross-section uncertainty still covers both components.
+
 ### Making plots
 
 There are many scripts to do every kind of plotting, and different people may have their own ones. We'll try to put a minimal list with examples here ASAP.

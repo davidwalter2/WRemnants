@@ -732,6 +732,10 @@ class SigmaULTheoryFitWriter(TensorWriter):
 
 def _resolve_sigmaul_channel(fitresult, mapping_name, requested_channel):
     channels = fitresult["mappings"][mapping_name]["channels"]
+    if requested_channel is None:
+        requested_channel = "chZ_masked"
+        if not any(name.endswith(requested_channel) for name in channels):
+            requested_channel = "ch0_masked"
     if requested_channel in channels:
         return requested_channel
 

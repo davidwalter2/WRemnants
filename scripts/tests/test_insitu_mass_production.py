@@ -7,7 +7,8 @@ import hist
 import numpy as np
 import ROOT
 
-from wremnants.production import insitu_mass, muon_selections
+from wremnants.production import insitu_mass, muon_calibration, muon_selections
+from wums import ioutils
 
 
 def mass_axis(edges=(), window=(60, 120), **flags):
@@ -56,6 +57,31 @@ class TestMassAxis(unittest.TestCase):
         ):
             with self.subTest(flag=flag), self.assertRaisesRegex(ValueError, flag):
                 mass_axis(**{flag: True})
+        # the POI as NOI unfolding only adds histograms
+        self.assertEqual(mass_axis(unfolding=True, poiAsNoi=True).name, "mll")
+
+    def test_folded_axes(self):
+        for sign in ("plus", "minus", "both"):
+            args = SimpleNamespace(
+                dileptonSameSign=sign, axes=["mll"], csVarsHist=False
+            )
+            insitu_mass.validate_folded_axes(args, True)
+            for cs, axes in (
+                (True, ["mll"]),
+                (False, ["ptPlus"]),
+                (False, ["ptMinus"]),
+            ):
+                args.axes, args.csVarsHist = axes, cs
+                with self.subTest(sign=sign, cs=cs, axes=axes):
+                    with self.assertRaisesRegex(ValueError, "--dileptonSameSign"):
+                        insitu_mass.validate_folded_axes(args, False)
+        # The combined mass fit only uses the CS axes on its OS nominal region.
+        args = SimpleNamespace(dileptonSameSign=None, axes=["ptPlus"], csVarsHist=True)
+        insitu_mass.validate_folded_axes(args, True)
+        args.axes = ["secondMuons_pt0"]
+        insitu_mass.validate_folded_axes(args, False)
+        with self.assertRaisesRegex(ValueError, "probe/tag order"):
+            insitu_mass.validate_folded_axes(args, True)
 
     def test_kinematic_support(self):
         eta = hist.axis.Regular(
@@ -236,6 +262,35 @@ class TestFailTemplates(unittest.TestCase):
                         target = scale * np.array([4, 3 if cat == "failID" else -1, 4])
                     values = observed[key].GetValue().project("mll").values()
                     np.testing.assert_equal(values, target)
+
+    def test_folded_top_extraction(self):
+        axis = hist.axis.Regular(1, 0, 1, name="pt", underflow=False, overflow=False)
+        var = hist.axis.Integer(0, 1, name="shift", underflow=False, overflow=False)
+
+        def tensor(value, *extra):
+            h = hist.Hist(axis, *extra, storage=hist.storage.Double())
+            h.values()[...] = value
+            return ioutils.H5PickleProxy(h)
+
+        output = {}
+        for channel in ("failIso_nonprompt", "ss_failHLT_nonprompt"):
+            output[channel] = tensor(10)
+            output[f"{channel}_muonResponseFolded_nominal"] = tensor(10)
+            output[f"{channel}_muonResponseFolded_matched"] = tensor(20)
+            output[f"{channel}_scale_folded_delta"] = tensor(2, var)
+        results = dict(Top=dict(output=output, dataset=dict(name="Top"), weight_sum=2))
+        folded = SimpleNamespace(
+            families=[("scale", "scale_folded", None, [var], False)], n_legs=2
+        )
+        muon_calibration.convert_folded_response_hists(
+            results, folded, base_names=insitu_mass.folded_channels(results)
+        )
+        insitu_mass.extract_nonprompt_top(results, ["Top"])
+        nonprompt = results["NonpromptTop"]["output"]
+        for channel in ("failIso", "ss_failHLT"):
+            self.assertNotIn(f"{channel}_scale_folded_delta", nonprompt)
+            template = nonprompt[f"{channel}_scale_folded"].get()
+            self.assertAlmostEqual(template.sum(), 14.0)  # N + M * d/F
 
     def test_top_extraction(self):
         for name, target in (("Top", "NonpromptTop"), ("TT", "NonpromptTop_TT")):

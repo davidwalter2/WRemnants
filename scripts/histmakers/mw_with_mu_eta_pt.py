@@ -123,6 +123,27 @@ parser.add_argument(
     help="Don't apply an mt cut at generator level (by default the same cut is applied at generator level as at detector level)",
 )
 parser.add_argument(
+    "--noUnfoldingZ",
+    action="store_true",
+    help="With --unfolding, treat Z in the single muon selection as a plain background, without the response histograms for the simultaneous W and Z unfolding (setupRabbit.py --unfoldSimultaneousWandZ)",
+)
+parser.add_argument(
+    "--unfoldingAxesZ",
+    type=str,
+    nargs="+",
+    default=["ptVGen", "absYVGen", "helicitySig"],
+    choices=["ptVGen", "absYVGen", "helicitySig"],
+    help="With --unfolding, gen axes of the response histograms for Z in the single muon selection, has to be the same as --unfoldingAxes of the dilepton histmaker",
+)
+parser.add_argument(
+    "--unfoldingPtZ",
+    type=float,
+    nargs=2,
+    default=None,
+    metavar=("MIN", "MAX"),
+    help="With --unfolding, muon pt range of the fiducial phase space of the Z, has to be the same as in the dilepton histmaker (default: the range of --pt)",
+)
+parser.add_argument(
     "--vetoGenPartPt",
     type=float,
     default=15.0,
@@ -522,34 +543,36 @@ if args.unfolding:
                 break
 
     # for simultaneous W and Z unfolding, only implemented for ptll-yll
-    if args.unfoldingInclusive:
-        cutsmap = {"fiducial": "masswindow"}
-    else:
-        mass_min, mass_max = binning.get_default_mz_window()
-        cutsmap = {
-            "pt_min": args.pt[1],
-            "pt_max": args.pt[2],
-            "abseta_max": args.eta[2],
-            "mass_min": mass_min,
-            "mass_max": mass_max,
-        }
+    unfolder_z = None
+    if not args.noUnfoldingZ:
+        if args.unfoldingInclusive:
+            cutsmap = {"fiducial": "masswindow"}
+        else:
+            mass_min, mass_max = binning.get_default_mz_window()
+            z_pt_min, z_pt_max = args.unfoldingPtZ or args.pt[1:]
+            cutsmap = {
+                "pt_min": z_pt_min,
+                "pt_max": z_pt_max,
+                "abseta_max": args.eta[2],
+                "mass_min": mass_min,
+                "mass_max": mass_max,
+            }
 
-    unfolder_z = unfolding_tools.UnfolderZ(
-        reco_axes_edges={
-            "ptll": binning.ptZ_binning,
-            "yll": binning.yll_20quantiles_binning,
-        },
-        unfolding_axes_names=["ptVGen", "absYVGen", "helicitySig"],
-        unfolding_levels=args.unfoldingLevels,
-        poi_as_noi=args.poiAsNoi,
-        fitresult=args.fitresult,
-        fitresult_channel="ch0_masked",
-        cutsmap=cutsmap,
-    )
+        unfolder_z = unfolding_tools.UnfolderZ(
+            reco_axes_edges={
+                "ptll": binning.ptZ_binning,
+                "yll": binning.yll_20quantiles_binning,
+            },
+            unfolding_axes_names=args.unfoldingAxesZ,
+            unfolding_levels=args.unfoldingLevels,
+            poi_as_noi=args.poiAsNoi,
+            fitresult=args.fitresult,
+            cutsmap=cutsmap,
+        )
 
     if args.fitresult:
         unfolding_corr_helper = unfolding_tools.reweight_to_fitresult(
-            args.fitresult, channel="ch1_masked"
+            args.fitresult, channel=("chW_masked", "ch1_masked", "ch0_masked")
         )
 
 if args.skipByHelicityCorrection:
@@ -1132,7 +1155,7 @@ def build_graph(df, dataset):
                         cols = [*nominal_cols, *unfolding_cols[level]]
                         break
 
-        elif isZmumu:
+        elif isZmumu and unfolder_z is not None:
             df = unfolder_z.add_gen_histograms(
                 args, df, results, dataset, corr_helpers, helicity_smoothing_helpers
             )
@@ -2570,6 +2593,14 @@ def build_graph(df, dataset):
     if args.invertLowMassDimuonVeto:
         df = LowMassDimuonTemplates(df, results, axis_fakes_pt, axes_abcd)
 
+    # Only fit templates, including the unfolding variations, need per-fold
+    # copies. Keep one inclusive histogram for diagnostics and MC correlations.
+    aux_axes, aux_cols = axes, cols
+    if args.mcStatFolds > 1 and not dataset.is_data:
+        df, axes, cols = mcstat_folds.add_mc_stat_fold_axis(
+            df, axes, cols, args.mcStatFolds, args.mcStatFoldSeed
+        )
+
     if args.poiAsNoi:
         if (
             args.theoryAgnostic
@@ -2641,8 +2672,8 @@ def build_graph(df, dataset):
                     results.append(
                         df.HistoBoost(
                             noiAsPoiHistName,
-                            [*nominal_axes, *unfolding_axes[level]],
-                            [*nominal_cols, *unfolding_cols[level], "nominal_weight"],
+                            [*axes, *unfolding_axes[level]],
+                            [*cols, *unfolding_cols[level], "nominal_weight"],
                         )
                     )
                     # create corresponding histogram without experimental weights, to correlate stat between gen and reco
@@ -2658,21 +2689,21 @@ def build_graph(df, dataset):
                     results.append(
                         df.HistoBoost(
                             f"{noiAsPoiHistName}_theory_weight",
-                            [*nominal_axes, *unfolding_axes[level]],
+                            [*aux_axes, *unfolding_axes[level]],
                             [
-                                *nominal_cols,
+                                *aux_cols,
                                 *unfolding_cols[level],
                                 f"theory_weight_{level}",
                             ],
                         )
                     )
 
-            elif dataset.name == "Zmumu_2016PostVFP":
+            elif dataset.name == "Zmumu_2016PostVFP" and unfolder_z is not None:
                 unfolder_z.add_poi_as_noi_histograms(
                     df,
                     results,
-                    nominal_axes,
-                    nominal_cols,
+                    axes,
+                    cols,
                 )
 
     if args.muRmuFPolVar and isWorZ and not hasattr(dataset, "out_of_acceptance"):
@@ -2723,20 +2754,20 @@ def build_graph(df, dataset):
         )
 
     if isQCDMC:
-        unweighted = df.HistoBoost("unweighted", axes, cols)
+        unweighted = df.HistoBoost("unweighted", aux_axes, aux_cols)
         results.append(unweighted)
 
     if auxiliary_histograms:
         nominal_withUt = df.HistoBoost(
             "nominal_withUt",
-            [*axes, axis_ut_fine],
-            [*cols, "goodMuons_utReco0", "nominal_weight"],
+            [*aux_axes, axis_ut_fine],
+            [*aux_cols, "goodMuons_utReco0", "nominal_weight"],
         )
         results.append(nominal_withUt)
         nominal_withUtAngleCosine = df.HistoBoost(
             "nominal_withUtAngleCosine",
-            [*axes, axis_uTAngleCosine],
-            [*cols, "goodMuons_angleCosineUt0", "nominal_weight"],
+            [*aux_axes, axis_uTAngleCosine],
+            [*aux_cols, "goodMuons_angleCosineUt0", "nominal_weight"],
         )
         results.append(nominal_withUtAngleCosine)
 
@@ -2820,11 +2851,6 @@ def build_graph(df, dataset):
                 df.HistoBoost("lowMassDimuonComp", axes_lowmass_comp, cols_lowmass_comp)
             )
     else:
-        if args.mcStatFolds > 1:
-            # the nominal and all its variations booked from axes and cols below
-            df, axes, cols = mcstat_folds.add_mc_stat_fold_axis(
-                df, axes, cols, args.mcStatFolds, args.mcStatFoldSeed
-            )
         nominal = df.HistoBoost("nominal", axes, [*cols, "nominal_weight"])
         results.append(nominal)
         if args.invertLowMassDimuonVeto:

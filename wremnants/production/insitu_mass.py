@@ -24,12 +24,14 @@ def production_axis(args, window):
         "makeInsituEffMC",
         "makeUTQuantileHists",
         "makeCSQuantileHists",
-        "unfolding",
         "xnormOnly",
         "cvhEfficiencyHists",
     ):
         if getattr(args, option, None):
             raise ValueError(f"--insituMassBins is incompatible with --{option}")
+    if getattr(args, "unfolding", False) and not getattr(args, "poiAsNoi", False):
+        # the exact unfolding replaces the reco axes of the categories
+        raise ValueError("--insituMassBins with --unfolding needs --poiAsNoi")
     edges = np.asarray(args.insituMassBins or DEFAULT_EDGES, dtype=float)
     if edges.size < 2 or not np.all(np.isfinite(edges)) or np.any(np.diff(edges) <= 0):
         raise ValueError(
@@ -40,6 +42,36 @@ def production_axis(args, window):
             f"--insituMassBins must span the full mll window {tuple(window)} in GeV"
         )
     return hist.axis.Variable(edges, name="mll", underflow=False, overflow=False)
+
+
+def validate_folded_axes(args, insitu_mode):
+    """Require unambiguous muon ordering when folding the nominal channel."""
+    if args.dileptonSameSign is not None and (
+        args.csVarsHist or {"ptMinus", "ptPlus"}.intersection(args.axes)
+    ):
+        raise ValueError(
+            "--muonResponseFolded with --dileptonSameSign cannot assign opposite "
+            "charges for --csVarsHist, ptMinus or ptPlus."
+        )
+    if insitu_mode and {"firstMuons_pt0", "secondMuons_pt0"}.intersection(args.axes):
+        raise ValueError(
+            "In-situ folding uses probe/tag order. For opposite-sign pairs use "
+            "ptMinus and ptPlus instead of firstMuons_pt0 or secondMuons_pt0."
+        )
+
+
+def folded_channels(results):
+    """Include all booked components before nonprompt Top is extracted."""
+    suffix = "_" + muon_calibration.FOLDED_NOMINAL_SUFFIX
+    return sorted(
+        {
+            name[: -len(suffix)]
+            for result in results.values()
+            if isinstance(result, dict)
+            for name in result.get("output", {})
+            if name.endswith(suffix)
+        }
+    )
 
 
 def prompt_fail_regions(dfs, dataset, mass_axis=None):

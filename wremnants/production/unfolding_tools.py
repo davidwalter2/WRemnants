@@ -275,7 +275,15 @@ def reweight_to_fitresult(filename, result=None, mapping=None, channel=None):
         else:
             channels = mappings[mapping]["channels"]
 
-        if channel is None:
+        if isinstance(channel, (list, tuple)):
+            # the first one that exists
+            found = [c for c in channel if c in channels]
+            if not found:
+                raise RuntimeError(
+                    f"None of the channels {channel} in {list(channels.keys())}"
+                )
+            res = channels[found[0]]
+        elif channel is None:
             if len(channels.keys()) == 1:
                 res = next(iter(channels.values()))
             else:
@@ -394,7 +402,8 @@ class UnfolderZ:
         poi_as_noi=True,
         fitresult=None,
         fitresult_mapping=f"Select",
-        fitresult_channel="ch0_masked",
+        # older fit results have the channels numbered by input
+        fitresult_channel=("chZ_masked", "ch0_masked"),
         low_pu=False,
         response_gen_edges=None,
         response_corr_edges=None,
@@ -653,7 +662,10 @@ class UnfolderZ:
     def add_poi_as_noi_histograms(
         self, df, results, nominal_axes, nominal_cols, channel="nominal"
     ):
-
+        # Only yieldsUnfolding is a fit variation. The MC correlation and
+        # response matrix use the full sample, also for Z in the W selection.
+        aux_axes = [a for a in nominal_axes if a.name != common.mc_stat_fold_axis_name]
+        aux_cols = [c for c in nominal_cols if c != common.mc_stat_fold_axis_name]
         if self.add_helicity_axis:
             df = helicity_utils.define_helicity_weights(
                 df, self.weightsByHelicity_helper_unfolding
@@ -697,19 +709,23 @@ class UnfolderZ:
                 results.append(
                     df.HistoBoost(
                         f"{noiAsPoiHistName}_theory_weight",
-                        yield_axes,
-                        [*yield_cols, f"theory_weight_{level}"],
+                        [*aux_axes, *self.unfolding_axes[level]],
+                        [
+                            *aux_cols,
+                            *self.unfolding_cols[level],
+                            f"theory_weight_{level}",
+                        ],
                     )
                 )
 
-            if self.response_axes:
-                # reco x gen on the response grid, summed over helicities
+            if self.response_axes and channel == "nominal":
+                # The response matrix uses only the nominal reco selection.
                 results.append(
                     df.HistoBoost(
                         f"nominal_{level}_yieldsResponse",
-                        [*nominal_axes, *self.response_axes[level]],
+                        [*aux_axes, *self.response_axes[level]],
                         [
-                            *nominal_cols,
+                            *aux_cols,
                             *self.response_cols[level],
                             "nominal_weight",
                         ],

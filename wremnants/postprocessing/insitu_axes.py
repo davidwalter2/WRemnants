@@ -14,6 +14,14 @@ import tensorflow as tf
 from rabbit.param_models.param_model import ParamModel, axes_in_channel_order
 
 
+def channel_nbins(info):
+    """Count bins from FitInputData offsets or TensorWriter axes and flow."""
+    if "start" in info and "stop" in info:
+        return int(info["stop"] - info["start"])
+    flow = info.get("flow", False)
+    return int(np.prod([a.extent if flow else a.size for a in info["axes"]]))
+
+
 def _parse_axis_csv(csv):
     raw = csv.strip()
     if not raw or raw.lower() == "none":
@@ -562,9 +570,8 @@ class InsituProbeModel(ParamModel):
         for key, v in self.indata.channel_info.items():
             if v["masked"] and not full:
                 continue
-            nbins_channel = int(np.prod([a.size for a in v["axes"]]))
             irnorm = tf.ones(
-                [nbins_channel, self.indata.nproc], dtype=self.indata.dtype
+                [channel_nbins(v), self.indata.nproc], dtype=self.indata.dtype
             )
             plan = self.channel_plans.get(key)
             if plan is not None:

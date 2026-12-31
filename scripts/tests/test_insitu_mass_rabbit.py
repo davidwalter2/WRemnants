@@ -126,6 +126,40 @@ def setup(path, grids, use_ss, *options):
 
 
 class TestRabbitInputs(unittest.TestCase):
+    def test_composite_model_with_masked_flow_bins(self):
+        reco = [
+            hist.axis.Regular(2, -2.4, 2.4, name="eta"),
+            hist.axis.Regular(2, 26, 65, name="pt"),
+            hist.axis.Regular(3, 60, 120, name="mll"),
+        ]
+        gen = [
+            hist.axis.Regular(2, 0, 40, name="ptVGen"),
+            hist.axis.Regular(2, 0, 2.4, name="absYVGen", flow=False),
+        ]
+        inputs = SimpleNamespace(
+            dtype=tf.float64,
+            procs=np.array([b"Fake", b"Z"]),
+            nproc=2,
+            channel_info={
+                "ch0": dict(axes=reco, masked=False),
+                "chZ_masked": dict(axes=gen, masked=True, flow=True),
+            },
+        )
+        model = helpers.load_model(MODEL, inputs, "ch0", "failID")
+        params = model.xparamdefault + 0.1
+        scale = model.compute(params).numpy()
+        self.assertEqual(scale.shape, (12, 2))
+        # Only ptVGen has flow. The masked channel contributes 4 x 2 unit rows.
+        expected = np.concatenate([scale, np.ones((8, 2))])
+        np.testing.assert_allclose(model.compute(params, full=True), expected)
+
+        # FitInputData describes the same bins with offsets.
+        inputs.channel_info["ch0"].update(start=0, stop=12)
+        masked = inputs.channel_info["chZ_masked"]
+        del masked["flow"]
+        masked.update(start=12, stop=20)
+        np.testing.assert_allclose(model.compute(params, full=True), expected)
+
     def test_invalid_mass_projection(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "toy.hdf5"

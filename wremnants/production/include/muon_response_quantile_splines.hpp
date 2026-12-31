@@ -517,6 +517,13 @@ public:
 
   bool ok() const { return ok_; }
 
+  // Q(t)
+  double quantile_at(const double t) const {
+    double val[4];
+    quantile(*cs_.cm, *cs_.cell, cs_.st, t, 0, val);
+    return val[0];
+  }
+
   // out: F, f, f', f''
   void operator()(const double q, double *out) {
     out[0] = 0.;
@@ -703,6 +710,21 @@ public:
       res.fp = (1. - ph_) * vp[2] + ph_ * vn[2];
       res.fpp = (1. - ph_) * vp[3] + ph_ * vn[3];
       return res;
+    }
+
+    // appends the values of q at Gaussian levels in steps of `step` up to
+    // +-tmax, of the main component and of the one without pixel hits: points
+    // that resolve the response where it has support
+    void sample(const double tmax, const double step,
+                std::vector<double> &q) const {
+      const int n = static_cast<int>(std::ceil(tmax / step));
+      q.reserve(q.size() + (2 * n + 1) * (mix_ ? 2 : 1));
+      for (const auto *c : {&pix_, mix_ ? &nopix_ : nullptr}) {
+        if (c == nullptr || !c->ok())
+          continue;
+        for (int i = -n; i <= n; ++i)
+          q.push_back(c->quantile_at(i * step));
+      }
     }
 
   private:

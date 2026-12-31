@@ -11,7 +11,7 @@ import numpy as np
 import tensorflow as tf
 
 from rabbit.param_models.param_model import CompositeParamModel, ParamModel
-from wremnants.postprocessing.insitu_axes import InsituProbeModel
+from wremnants.postprocessing.insitu_axes import InsituProbeModel, channel_nbins
 
 
 class IntegratedMassModel(ParamModel):
@@ -104,8 +104,9 @@ class IntegratedMassModel(ParamModel):
         for key, info in self.indata.channel_info.items():
             if info["masked"] and not full:
                 continue
-            size = int(np.prod([a.size for a in info["axes"]]))
-            table = tf.ones([size, self.indata.nproc], dtype=self.indata.dtype)
+            table = tf.ones(
+                [channel_nbins(info), self.indata.nproc], dtype=self.indata.dtype
+            )
             if key in self.plans:
                 plan = self.plans[key]
                 f = tf.reshape(self.scaling(param, key), plan["broadcast"])
