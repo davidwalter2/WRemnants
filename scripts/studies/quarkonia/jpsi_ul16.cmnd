@@ -1,0 +1,44 @@
+! TRK-RunIISummer20UL16GEN-00002 / SMP-RunIISummer20UL16GEN-00015 (JPsiToMuMu_Pt8toInf-pythia8).
+! CMSSW_10_6_30_patch1 common settings, CP5, then production overrides.
+Beams:eCM = 13000.
+Tune:preferLHAPDF = 2
+Main:timesAllowErrors = 10000
+Check:epTolErr = 0.01
+Beams:setProductionScalesFromLHEF = off
+SLHA:keepSM = on
+SLHA:minMassSM = 1000.
+ParticleDecays:limitTau0 = on
+ParticleDecays:tau0Max = 10
+ParticleDecays:allowPhotonRadiation = on
+Tune:pp 14
+Tune:ee 7
+MultipartonInteractions:ecmPow=0.03344
+MultipartonInteractions:bProfile=2
+MultipartonInteractions:pT0Ref=1.41
+MultipartonInteractions:coreRadius=0.7634
+MultipartonInteractions:coreFraction=0.63
+ColourReconnection:range=5.176
+SigmaTotal:zeroAXB=off
+SpaceShower:alphaSorder=2
+SpaceShower:alphaSvalue=0.118
+SigmaProcess:alphaSvalue=0.118
+SigmaProcess:alphaSorder=2
+MultipartonInteractions:alphaSvalue=0.118
+MultipartonInteractions:alphaSorder=2
+TimeShower:alphaSorder=2
+TimeShower:alphaSvalue=0.118
+SigmaTotal:mode = 0
+SigmaTotal:sigmaEl = 21.89
+SigmaTotal:sigmaTot = 100.309
+PDF:pSet=LHAPDF6:NNPDF31_nnlo_as_0118
+Charmonium:all = on
+443:m0 = 3.0969
+443:mMin = 3.0960
+443:mMax = 3.0978
+443:mWidth = 0.0000926
+443:onMode = off
+443:onIfMatch = 13 -13
+PhaseSpace:pTHatMin = 0.
+TimeShower:QEDshowerByL = off
+TimeShower:QEDshowerByOther = off
+ParticleDecays:allowPhotonRadiation = off

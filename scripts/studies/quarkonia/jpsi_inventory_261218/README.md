@@ -1,0 +1,10 @@
+# UL16 postVFP J/ψ inventory, 18 December 2026
+
+This directory accompanies the [audit](https://submit.mit.edu/~david_w/CMS/Unfolding/261218_jpsi_alcareco_inventory/inventory.html).
+From here use `python3 render.py > /tmp/inventory.html` to regenerate the dated report from `snapshot.json` and the reviewed text. The rendered report contains no chat transcripts.
+
+For an updated comparison on SubMIT, use `python3 -B collect.py > /tmp/current.json` and compare against the frozen JSON. It uses the v1p2 completion log and the WRemnants discovery function, 50 scan logs, the fit_v2 response summary and luminosity, the legacy B v3 Nano job summaries, generator scan, config checksum, CRAB status files, Ceph paths and cached ROOT headers. Run between monitor updates. A discrepancy in finished files or paired event counts needs investigation. This is a count check, without event identity or certification checks for the new production. The status of recall requests and the decisions on generator settings need fresh review before publishing another snapshot.
+
+For the branch spot checks run `python3 check_schema.py` in the WRemnants container with uproot and Ceph access. This reads one example Events schema per variant and GenPart columns for the first 2,000 events of the indicated Pt8toInf file, then compares three v3 parent and Nano header pairs. The parent count uses the August 10 merge verification. The downstream Nano JSON counts are kept only for comparison because they undercounted the paired ROOT files in all three examples. Review the production configs as well before assuming a branch is filled. The July/August local split-level conversions have had file corruption, so use original DBS files for future reprocessing or revalidate the local files.
+
+For the campaign decisions see the linked issues, the mZ thread on 16 December and the 17 December J/ψ ALCARECO campaign handoff (section 11) alongside the generator study in the mZ working area. The latter is a draft. No live submission, edits to production configuration or monitoring actions are part of this audit.

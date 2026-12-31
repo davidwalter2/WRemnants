@@ -1,0 +1,570 @@
+From 06371ba915479bff1cc36e050f236375c72ea88d Mon Sep 17 00:00:00 2001
+From: davidwalter2 <david.walter@cern.ch>
+Date: Mon, 7 Dec 2026 15:02:18 -0500
+Subject: [PATCH] Plot unfolded comparisons with signed and open bins
+
+---
+ bin/rabbit_plot_hists.py               | 231 +++++++++++++++++++++----
+ tests/test_plot_unfolded_comparison.py | 146 ++++++++++++++++
+ 2 files changed, 339 insertions(+), 38 deletions(-)
+ create mode 100644 tests/test_plot_unfolded_comparison.py
+
+diff --git a/bin/rabbit_plot_hists.py b/bin/rabbit_plot_hists.py
+index c1c5aa3..adca57e 100755
+--- a/bin/rabbit_plot_hists.py
++++ b/bin/rabbit_plot_hists.py
+@@ -12,6 +12,7 @@ import scipy.stats
+ from matplotlib import colormaps
+ from matplotlib.lines import Line2D
+ from matplotlib.patches import Polygon
++from matplotlib.ticker import NullLocator
+ 
+ import rabbit.io_tools
+ from rabbit import parsing
+@@ -37,6 +38,13 @@ def make_parser():
+         action="store_true",
+         help="Plot difference in lower panel instead of ratio",
+     )
++    parser.add_argument(
++        "--autoLowerRange",
++        dest="rrange",
++        action="store_const",
++        const=None,
++        help="Fit each lower-panel y range to its data points, uncertainties and curves.",
++    )
+     parser.add_argument(
+         "--dataHist",
+         type=str,
+@@ -127,7 +135,7 @@ def make_parser():
+     parser.add_argument(
+         "--ratioToData",
+         action="store_true",
+-        help="Make the ratio or diff w.r.t. prediction, (default is data)",
++        help="Show prediction / data (or prediction minus data with --diff).",
+     )
+     parser.add_argument(
+         "--processGrouping", type=str, default=None, help="key for grouping processes"
+@@ -256,6 +264,19 @@ def make_parser():
+         action="store_true",
+         help="Do not normalize bin yields by bin width",
+     )
++    parser.add_argument(
++        "--binLabels",
++        action="store_true",
++        help="Display one-dimensional bins at equal widths and label their intervals or categories. "
++        "Use with --noBinWidthNorm. Axis limits are in bin-slot coordinates.",
++    )
++    parser.add_argument(
++        "--symlogY",
++        metavar="LINTHRESH",
++        type=float,
++        help="Use a symmetric logarithmic upper y axis with a linear region from "
++        "−LINTHRESH to +LINTHRESH.",
++    )
+     parser.add_argument(
+         "--upperPanelUncertaintyBand",
+         action="store_true",
+@@ -275,6 +296,57 @@ def make_parser():
+     return parser
+ 
+ 
++def compare_to_unfolded(model, unfolded, diff, binwidth, *, unfolded_error):
++    """Compare to unfolded data, varying either the data or the model at a time."""
++    comparison = model.copy()
++    m, u = model.values(), unfolded.values()
++    if diff:
++        comparison.values()[...] = (m - u) / binwidth
++        derivative = 1.0 / binwidth
++    else:
++        # Signed cross sections and arbitrarily small nonzero rates are valid.
++        inverse = np.divide(1.0, u, out=np.full_like(u, np.nan), where=u != 0)
++        comparison.values()[...] = m * inverse
++        derivative = -comparison.values() * inverse if unfolded_error else inverse
++    variance = unfolded.variances() if unfolded_error else model.variances()
++    comparison.variances()[...] = derivative**2 * variance
++    return comparison
++
++
++def bin_labels(axis):
++    if not axis.traits.continuous:
++        return [str(value) for value in axis]
++    labels = []
++    for lo, hi in zip(axis.edges[:-1], axis.edges[1:]):
++        if np.isneginf(lo):
++            labels.append("−∞–∞" if np.isposinf(hi) else f"<{hi:g}")
++        elif np.isposinf(hi):
++            labels.append(f"≥{lo:g}")
++        else:
++            labels.append(f"{lo:g}–{hi:g}")
++    return labels
++
++
++def hist_in_bin_slots(h, source_axis):
++    """Change only the drawing coordinates, preserving the histogram storage and flow."""
++    if h is None:
++        return None
++    if len(h.axes) != 1 or h.axes[0] != source_axis:
++        raise ValueError("All histograms must have the same axis for --binLabels")
++    axis = hist.axis.Regular(
++        source_axis.size,
++        0,
++        source_axis.size,
++        name=source_axis.name,
++        label=source_axis.label,
++        underflow=source_axis.traits.underflow,
++        overflow=source_axis.traits.overflow,
++    )
++    result = hist.Hist(axis, storage=h.storage_type())
++    result.view(flow=True)[...] = h.view(flow=True)
++    return result
++
++
+ def make_plot(
+     h_data,
+     h_inclusive,
+@@ -308,6 +380,12 @@ def make_plot(
+     ratio = not args.noLowerPanel and h_data is not None
+     diff = not args.noLowerPanel and args.diff and h_data is not None
+     data = not args.noData and h_data is not None
++    symlog = getattr(args, "symlogY", None)
++    if symlog is not None:
++        if args.logy:
++            raise ValueError("Choose either --logy or --symlogY")
++        if not np.isfinite(symlog) or symlog <= 0:
++            raise ValueError("--symlogY requires a positive finite linear threshold")
+ 
+     axes_names = [a.name for a in axes]
+     if len(axes_names) == 0:
+@@ -316,6 +394,8 @@ def make_plot(
+ 
+     if args.density:
+         ylabel = "Density"
++    elif getattr(args, "binLabels", False):
++        ylabel = r"$\sigma$ [pb / bin]" if args.unfoldedXsec else "Events / bin"
+     elif any(x.startswith("pt") or x.startswith("mll") for x in axes_names):
+         # in case of variable bin width normalize to unit
+         ylabel = (
+@@ -367,7 +447,23 @@ def make_plot(
+     else:
+         histtype_mc = "fill"
+ 
+-    if len(h_inclusive.axes) > 1:
++    ticks = None
++    if getattr(args, "binLabels", False):
++        if len(axes) != 1 or not args.noBinWidthNorm:
++            raise ValueError(
++                "--binLabels requires a one-dimensional plot and --noBinWidthNorm"
++            )
++        source_axis = h_inclusive.axes[0]
++        ticks = bin_labels(source_axis)
++        h_data = hist_in_bin_slots(h_data, source_axis)
++        h_data_stat = hist_in_bin_slots(h_data_stat, source_axis)
++        h_inclusive = hist_in_bin_slots(h_inclusive, source_axis)
++        h_stack = [hist_in_bin_slots(h, source_axis) for h in h_stack]
++        if hup is not None:
++            hup = [hist_in_bin_slots(h, source_axis) for h in hup]
++        if hdown is not None:
++            hdown = [hist_in_bin_slots(h, source_axis) for h in hdown]
++    elif len(h_inclusive.axes) > 1:
+         if args.invertAxes:
+             logger.info("invert eta order")
+             axes_names = axes_names[::-1]
+@@ -433,13 +529,14 @@ def make_plot(
+ 
+     if ratio or diff:
+         if args.ratioToData:
+-            rlabel = r"Pred\ "
++            rlabel = args.predName.replace(" ", r"\ ")
+             if diff:
+                 rlabel += r"\,-\,"
+             else:
+                 rlabel += r"\,/\,"
+ 
+-            rlabel = f"${rlabel} {args.dataName}$"
++            data_label = args.dataName.replace(" ", r"\ ")
++            rlabel = f"${rlabel} {data_label}$"
+         elif args.noData:
+             rlabel = ("Diff." if diff else "Ratio") + " to nominal"
+         else:
+@@ -457,7 +554,7 @@ def make_plot(
+             ylabel,
+             args.ylim,
+             rlabel,
+-            args.rrange,
++            args.rrange if args.rrange is not None else [0.9, 1.1],
+             xlim=args.axlim,
+             width_scale=(
+                 args.customFigureWidth
+@@ -474,6 +571,9 @@ def make_plot(
+             h_inclusive, xlabel, ylabel, args.ylim, logy=args.logy
+         )
+ 
++    if symlog is not None:
++        ax1.set_yscale("symlog", linthresh=symlog)
++
+     for (
+         h,
+         c,
+@@ -757,7 +857,11 @@ def make_plot(
+             )
+             extra_labels_upper.append(pred_label)
+ 
+-    if args.ylim is None and binwnorm is None:
++    if symlog is not None and args.ylim is None:
++        # Matplotlib applies the margin after the nonlinear transform and includes error bars.
++        ax1.autoscale(enable=True, axis="y")
++        ax1.margins(y=0.1)
++    elif args.ylim is None and binwnorm is None:
+         max_y = np.max(h_inclusive.values() + h_inclusive.variances() ** 0.5)
+         min_y = np.min(h_inclusive.values() - h_inclusive.variances() ** 0.5)
+ 
+@@ -775,8 +879,13 @@ def make_plot(
+         if h_data is not None:
+             max_y = max(max_y, np.max(h_data.values() + h_data.variances() ** 0.5))
+         min_y = args.ylim[0]
+-        range_y = max_y - min_y
+-        ax1.set_ylim(min_y, max_y + range_y * 0.1)
++        if symlog is not None:
++            transform = ax1.yaxis.get_transform()
++            lo, hi = transform.transform([min_y, max_y])
++            max_y = transform.inverted().transform(hi + 0.1 * (hi - lo))
++        else:
++            max_y += 0.1 * (max_y - min_y)
++        ax1.set_ylim(min_y, max_y)
+ 
+     if len(axes_names) > 1 and args.binSeparationLines is not None:
+         # plot dashed vertical lines to sepate makro bins
+@@ -845,13 +954,21 @@ def make_plot(
+             r_stat = lambda x, y: hh.divideHists(x, y, cutoff=cutoff, rel_unc=True)
+ 
+         h_den = h_data if args.ratioToData else h_inclusive
++        model_to_unfolded = args.unfoldedXsec and args.ratioToData
++        if model_to_unfolded:
++            # The same comparison is shown for the model band and the data
++            # points. Each one carries the uncertainty of its own input.
++            r_pred = lambda model, unfolded: compare_to_unfolded(
++                model, unfolded, diff, binwidth, unfolded_error=False
++            )
+ 
+         if not dataCovariance:
+             ax2.axhline(0 if diff else 1, linestyle="--", color="black")
+ 
+         # prediction
++        comparison_pred = r_pred(h_inclusive, h_den)
+         hep.histplot(
+-            r_pred(h_inclusive, h_den),
++            comparison_pred,
+             histtype="step",
+             color="black",
+             yerr=False,
+@@ -861,12 +978,23 @@ def make_plot(
+         )
+ 
+         if data:
+-            h2 = r_data(h_data, h_den)
++            if model_to_unfolded:
++                h2 = compare_to_unfolded(
++                    h_inclusive, h_data, diff, binwidth, unfolded_error=True
++                )
++            else:
++                h2 = r_data(h_data, h_den)
+             if dataCovariance:
+-                den_data = 1 if diff else h_den.values() / binwidth
++                if model_to_unfolded:
++                    data_band_center = h2.values()
++                    data_band_width = np.sqrt(h2.variances())
++                else:
++                    den_data = 1 if diff else h_den.values() / binwidth
++                    data_band_center = nom_data / den_data
++                    data_band_width = std_data / den_data
+ 
+                 hep.histplot(
+-                    r_pred(h_data, h_den),
++                    h2 if model_to_unfolded else r_pred(h_data, h_den),
+                     histtype="step",
+                     color=linecolor_data,
+                     yerr=False,
+@@ -878,14 +1006,14 @@ def make_plot(
+ 
+                 ax2.fill_between(
+                     edges,
+-                    np.append(
+-                        (nom_data + std_data) / den_data,
+-                        ((nom_data + std_data) / den_data)[-1],
+-                    ),
+-                    np.append(
+-                        (nom_data - std_data) / den_data,
+-                        ((nom_data - std_data) / den_data)[-1],
+-                    ),
++                    np.r_[
++                        data_band_center + data_band_width,
++                        (data_band_center + data_band_width)[-1],
++                    ],
++                    np.r_[
++                        data_band_center - data_band_width,
++                        (data_band_center - data_band_width)[-1],
++                    ],
+                     step="post",
+                     facecolor=facecolor_data,
+                     alpha=facecolor_alpha_data,
+@@ -907,7 +1035,16 @@ def make_plot(
+                     flow="none",
+                 )
+                 if h_data_stat is not None:
+-                    h2_stat = r_stat(h_data_stat, h_den)
++                    if model_to_unfolded:
++                        h2_stat = compare_to_unfolded(
++                            h_inclusive,
++                            h_data_stat,
++                            diff,
++                            binwidth,
++                            unfolded_error=True,
++                        )
++                    else:
++                        h2_stat = r_stat(h_data_stat, h_den)
+                     hep.histplot(
+                         h2_stat,
+                         histtype="errorbar",
+@@ -921,9 +1058,13 @@ def make_plot(
+                     )
+ 
+         if not args.noUncertainty:
+-            nom = h_inclusive.values() / binwidth
+-            std = np.sqrt(h_inclusive.variances()) / binwidth
+-            den = 1 if diff else h_den.values() / binwidth
++            if model_to_unfolded:
++                band_center = comparison_pred.values()
++                band_width = np.sqrt(comparison_pred.variances())
++            else:
++                den = 1 if diff else h_den.values() / binwidth
++                band_center = (h_inclusive.values() / binwidth) / den
++                band_width = (np.sqrt(h_inclusive.variances()) / binwidth) / den
+ 
+             default_unc_label = (
+                 "Normalized model unc." if is_normalized else f"{args.predName} unc."
+@@ -934,8 +1075,8 @@ def make_plot(
+ 
+             ax2.fill_between(
+                 edges,
+-                np.append((nom + std) / den, ((nom + std) / den)[-1]),
+-                np.append((nom - std) / den, ((nom - std) / den)[-1]),
++                np.r_[band_center + band_width, (band_center + band_width)[-1]],
++                np.r_[band_center - band_width, (band_center - band_width)[-1]],
+                 step="post",
+                 facecolor=facecolor_pred,
+                 alpha=facecolor_alpha_pred,
+@@ -965,21 +1106,17 @@ def make_plot(
+             for i, (hu, hd) in enumerate(zip(hup, hdown)):
+ 
+                 if scaleVariation[i] != 1:
+-                    hdiff = hh.addHists(hu, h_den, scale2=-1)
++                    central = h_inclusive if model_to_unfolded else h_den
++                    hdiff = hh.addHists(hu, central, scale2=-1)
+                     hdiff = hh.scaleHist(hdiff, scaleVariation[i])
+-                    hu = hh.addHists(hdiff, h_den)
++                    hu = hh.addHists(hdiff, central)
+ 
+                     if not varOneSided[i]:
+-                        hdiff = hh.addHists(hd, h_den, scale2=-1)
++                        hdiff = hh.addHists(hd, central, scale2=-1)
+                         hdiff = hh.scaleHist(hdiff, scaleVariation[i])
+-                        hd = hh.addHists(hdiff, h_den)
++                        hd = hh.addHists(hdiff, central)
+ 
+-                if diff:
+-                    op = lambda h, hI=h_den: hh.addHists(h, hI, scale2=-1)
+-                else:
+-                    op = lambda h, hI=h_den: hh.divideHists(
+-                        h, hI, cutoff=cutoff, rel_unc=True
+-                    )
++                op = lambda h: r_pred(h, h_den)
+ 
+                 if varOneSided[i]:
+                     hvars = op(hu)
+@@ -1134,11 +1271,29 @@ def make_plot(
+             )
+ 
+     if ratio or diff:
++        if args.rrange is None:
++            # dataLim already includes the errorbar and filled-band collections.
++            ax2.update_datalim([(0, 0 if diff else 1)], updatex=False)
++            ax2.autoscale(enable=True, axis="y")
+         plot_tools.fix_axes(
+-            ax1, ax2, fig, yscale=args.yscale, noSci=args.noSciy, logy=args.logy
++            ax1,
++            ax2,
++            fig,
++            yscale=args.yscale,
++            noSci=args.noSciy,
++            logy=args.logy or symlog is not None,
+         )
+     else:
+-        plot_tools.fix_axes(ax1, yscale=args.yscale, logy=args.logy)
++        plot_tools.fix_axes(
++            ax1, yscale=args.yscale, logy=args.logy or symlog is not None
++        )
++
++    if ticks is not None:
++        tick_ax = ax2 if ratio or diff else ax1
++        xlim = tick_ax.get_xlim()
++        tick_ax.set_xticks(edges[:-1] + 0.5, labels=ticks)
++        tick_ax.set_xlim(xlim)
++        tick_ax.xaxis.set_minor_locator(NullLocator())
+ 
+     plot_tools.add_decor(
+         ax1,
+diff --git a/tests/test_plot_unfolded_comparison.py b/tests/test_plot_unfolded_comparison.py
+new file mode 100644
+index 0000000..abb97e4
+--- /dev/null
++++ b/tests/test_plot_unfolded_comparison.py
+@@ -0,0 +1,146 @@
++"""Check the model/unfolded error propagation and signed-bin plotting range."""
++
++import importlib.util
++from pathlib import Path
++
++import hist
++import matplotlib.pyplot as plt
++import numpy as np
++import pytest
++
++
++@pytest.fixture(scope="module")
++def plot():
++    path = Path(__file__).resolve().parents[1] / "bin" / "rabbit_plot_hists.py"
++    spec = importlib.util.spec_from_file_location("rabbit_plot_hists", path)
++    mod = importlib.util.module_from_spec(spec)
++    spec.loader.exec_module(mod)
++    return mod
++
++
++@pytest.fixture
++def hists():
++    axis = hist.axis.Variable([0, 1, 3, 6], name="pt")
++    model = hist.Hist(axis, storage=hist.storage.Weight())
++    data = model.copy()
++    model.view().value = [0.006, 0.02, 0.4]
++    model.view().variance = [1e-8, 1e-6, 0.04]
++    data.view().value = [0.003, -0.005, 0.0]
++    data.view().variance = [1e-8, 1e-4, 0.01]
++    return model, data
++
++
++def test_unfolded_comparison(plot, hists):
++    model, data = hists
++    for unfolded_error, expected_std in [(True, [1 / 15, 8]), (False, [1 / 30, 0.2])]:
++        ratio = plot.compare_to_unfolded(
++            model, data, False, 1, unfolded_error=unfolded_error
++        )
++        np.testing.assert_allclose(ratio.values(), [2, -4, np.nan])
++        np.testing.assert_allclose(np.sqrt(ratio.variances()), [*expected_std, np.nan])
++        widths = model.axes[0].widths
++        diff = plot.compare_to_unfolded(
++            model, data, True, widths, unfolded_error=unfolded_error
++        )
++        np.testing.assert_allclose(
++            diff.values(), (model.values() - data.values()) / widths
++        )
++        var = data.variances() if unfolded_error else model.variances()
++        np.testing.assert_allclose(diff.variances(), var / widths**2)
++
++
++def test_lower_panel_range_and_errorbars(plot, hists, monkeypatch):
++    model, data = hists
++    parser = plot.make_parser()
++    flags = [
++        "fit.hdf5",
++        "--unfoldedXsec",
++        "--ratioToData",
++        "--noBinWidthNorm",
++        "--noUncertainty",
++    ]
++    assert parser.parse_args(flags).rrange == [0.9, 1.1]
++    assert parser.parse_args(
++        flags + ["--autoLowerRange", "--rrange", "-9", "9"]
++    ).rrange == [-9, 9]
++    monkeypatch.setattr(plot.plot_tools, "save_pdf_and_png", lambda *args, **kw: None)
++    monkeypatch.setattr(
++        plot.output_tools, "write_index_and_log", lambda *args, **kw: None
++    )
++    try:
++        plot.make_plot(
++            data,
++            model,
++            [],
++            model.axes,
++            None,
++            None,
++            colors=[],
++            labels=[],
++            args=parser.parse_args(flags + ["--autoLowerRange"]),
++            binwnorm=None,
++            counts=False,
++            chi2=[None, None],
++            meta={"meta_info": {}},
++        )
++        lower = plt.gcf().axes[-1]
++        low, high = lower.get_ylim()
++        assert low < -12 and high > 4
++        bars = next(
++            c for c in lower.containers if hasattr(c, "has_yerr") and c.has_yerr
++        )
++        segments = bars.lines[2][-1].get_segments()
++        np.testing.assert_allclose(segments[0][:, 1], [2 - 1 / 15, 2 + 1 / 15])
++        np.testing.assert_allclose(segments[1][:, 1], [-12, 4])
++        assert len(segments[2]) == 0
++    finally:
++        plt.close("all")
++
++
++def test_labeled_open_bin_and_signed_axis(plot, monkeypatch):
++    axis = hist.axis.Variable([0, 20, 40.5, np.inf], name="pt")
++    spectrum = hist.Hist(axis, storage=hist.storage.Weight())
++    spectrum.view(flow=True).value = [7, 200, 15, 0.06, 8]
++    spectrum.view(flow=True).variance = [1, 9, 1, 0.01, 4]
++    slots = plot.hist_in_bin_slots(spectrum, axis)
++    np.testing.assert_array_equal(slots.axes[0].edges, np.arange(4))
++    np.testing.assert_array_equal(slots.view(flow=True), spectrum.view(flow=True))
++    assert plot.bin_labels(axis) == ["0–20", "20–40.5", "≥40.5"]
++
++    args = plot.make_parser().parse_args(
++        [
++            "fit.hdf5",
++            "--binLabels",
++            "--noBinWidthNorm",
++            "--unfoldedXsec",
++            "--symlogY",
++            "0.05",
++            "--noUncertainty",
++            "--noLowerPanel",
++        ]
++    )
++    monkeypatch.setattr(plot.plot_tools, "save_pdf_and_png", lambda *a, **kw: None)
++    monkeypatch.setattr(plot.output_tools, "write_index_and_log", lambda *a, **kw: None)
++    try:
++        plot.make_plot(
++            spectrum,
++            spectrum,
++            [],
++            spectrum.axes,
++            None,
++            None,
++            colors=[],
++            labels=[],
++            args=args,
++            binwnorm=None,
++            counts=False,
++            chi2=[None, None],
++            meta={"meta_info": {}},
++        )
++        ax = plt.gca()
++        assert ax.get_yscale() == "symlog"
++        assert -1 < ax.get_ylim()[0] < -0.04 and ax.get_ylim()[1] > 203
++        assert [t.get_text() for t in ax.get_xticklabels()] == plot.bin_labels(axis)
++        np.testing.assert_allclose(ax.get_xticks(), [0.5, 1.5, 2.5])
++    finally:
++        plt.close("all")
+-- 
+2.52.1
+
