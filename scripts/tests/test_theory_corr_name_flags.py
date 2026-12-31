@@ -28,10 +28,13 @@ class StubDatagroups:
         self.nominalName = "nominal"
         self.results = {"Zmumu": {"output": dict.fromkeys(stored)}}
         self.procGroups = {
-            g: [("Zmumu", None)]
+            g: ["Zmumu"]
             for g in ("signal_samples", "signal_samples_inctau", "single_v_samples")
         }
         self.calls = []
+
+    def processMembers(self, group):
+        return [SimpleNamespace(name=group)]
 
     def args_from_metadata(self, key):
         return self.meta.get(key)
