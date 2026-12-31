@@ -99,6 +99,70 @@ RVec<double> vectDeltaR2(RVec<float> eta1, RVec<float> phi1, RVec<float> eta2,
   return vect;
 }
 
+// invariant mass of each element of the collection paired with a single object
+Vec_f pairMassesWithSingle(const Vec_f &pt, const Vec_f &eta, const Vec_f &phi,
+                           float pt0, float eta0, float phi0,
+                           double mass = muon_mass) {
+  const ROOT::Math::PxPyPzEVector mom0(
+      ROOT::Math::PtEtaPhiMVector(pt0, eta0, phi0, mass));
+  Vec_f res(pt.size(), 0.);
+  for (unsigned int i = 0; i < res.size(); ++i) {
+    const ROOT::Math::PxPyPzEVector mom(
+        ROOT::Math::PtEtaPhiMVector(pt[i], eta[i], phi[i], mass));
+    res[i] = (mom0 + mom).mass();
+  }
+  return res;
+}
+
+// Mass and pT of the opposite-charge pair of prompt final-state generator muons whose first
+// ancestor that is not a muon is the same parton, photon or Z: a virtual photon from the parton
+// shower (the photon itself is not kept in the NanoAOD, so the muons point to the radiating
+// parton) or a Z/gamma*. Muons from hadron decays (quarkonia, light mesons) are not prompt.
+// {-1, -1} if there is no such pair; of several, the one with the largest pT.
+template <typename TI, typename TM, typename TS, typename TF>
+Vec_f genPromptDimuonFromParton(const TI &pdgId, const TM &mother,
+                                const TS &status, const TF &statusFlags,
+                                const Vec_f &pt, const Vec_f &eta,
+                                const Vec_f &phi) {
+  Vec_f res = {-1., -1.};
+  std::vector<int> mus, orig;
+  for (int i = 0; i < int(pdgId.size()); ++i) {
+    if (std::abs(pdgId[i]) != 13 || status[i] != 1 || !(statusFlags[i] & 1)) {
+      continue;
+    }
+    int j = i;
+    while (mother[j] >= 0 && pdgId[mother[j]] == pdgId[i]) {
+      j = mother[j];
+    }
+    mus.push_back(i);
+    orig.push_back(mother[j]);
+  }
+  float best_pt = -1.;
+  for (size_t a = 0; a < mus.size(); ++a) {
+    for (size_t b = a + 1; b < mus.size(); ++b) {
+      if (pdgId[mus[a]] != -pdgId[mus[b]] || orig[a] != orig[b] ||
+          orig[a] < 0) {
+        continue;
+      }
+      const int o = std::abs(pdgId[orig[a]]);
+      if (!((o >= 1 && o <= 5) || o == 21 || o == 22 || o == 23)) {
+        continue;
+      }
+      const auto pair =
+          ROOT::Math::PtEtaPhiMVector(pt[mus[a]], eta[mus[a]], phi[mus[a]],
+                                      muon_mass) +
+          ROOT::Math::PtEtaPhiMVector(pt[mus[b]], eta[mus[b]], phi[mus[b]],
+                                      muon_mass);
+      if (pair.pt() > best_pt) {
+        best_pt = pair.pt();
+        res[0] = pair.mass();
+        res[1] = pair.pt();
+      }
+    }
+  }
+  return res;
+}
+
 Vec_i cleanJetsFromLeptons(const Vec_f &Jet_eta, const Vec_f &Jet_phi,
                            const Vec_f &Muon_eta, const Vec_f &Muon_phi,
                            const Vec_f &Electron_eta,

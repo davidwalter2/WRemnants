@@ -322,6 +322,35 @@ def veto_electrons(df):
     return df
 
 
+def define_close_by_muons(df, massMax=12.0):
+    # Low-mass Z/gamma*->mumu and quarkonia enter the single muon selection when the second
+    # muon escapes the standard veto: it is softer than the veto threshold, or, being collimated
+    # with the selected muon, not reconstructed as a global muon. Flag events with any additional
+    # opposite-charge tracker or global muon forming a low-mass pair with the selected muon.
+    # The NanoAOD kinematics and charge are used for all muons since the track refit is not
+    # available for muons below 8 GeV (see select_veto_muons)
+    df = df.Define(
+        "closeByMuons_pairMass",
+        "wrem::pairMassesWithSingle(Muon_pt, Muon_eta, Muon_phi, Muon_pt[goodMuons][0], Muon_eta[goodMuons][0], Muon_phi[goodMuons][0])",
+    )
+    df = df.Define(
+        "closeByMuons",
+        f"""!goodMuons && (Muon_isTracker || Muon_isGlobal) && Muon_charge != Muon_charge[goodMuons][0]
+        && closeByMuons_pairMass < {massMax}""",
+    )
+    df = df.Define("passCloseByMuonVeto", "Sum(closeByMuons) == 0")
+
+    return df
+
+
+def veto_close_by_muons(df, massMax=12.0):
+    # reject the events flagged by define_close_by_muons
+    df = define_close_by_muons(df, massMax)
+    df = df.Filter("passCloseByMuonVeto", "closeByMuonVeto")
+
+    return df
+
+
 def select_standalone_muons(
     df, dataset, use_trackerMuons=False, muons="goodMuons", idx=0
 ):

@@ -136,6 +136,44 @@ parser.add_argument(
     "--noVetoSF", action="store_true", help="Don't use SF for the veto, for tests"
 )
 parser.add_argument(
+    "--vetoCloseByMuonMass",
+    type=float,
+    default=None,
+    help="""Veto events with an additional opposite-charge tracker or global muon (down to
+    the 3 GeV threshold of the NanoAOD muon collection) that forms an invariant mass below this
+    value (in GeV) with the selected muon.
+    It suppresses low-mass Z/gamma*->mumu and quarkonia, whose second muon is often too soft
+    or, being collimated, not reconstructed as a global muon to be caught by the standard veto
+    (e.g. use 12 to cover the Upsilon states). Not applied by default""",
+)
+parser.add_argument(
+    "--closeByMuonVetoCategory",
+    type=float,
+    default=None,
+    help="""With --stitchingHists, add to the stitching histograms of the selected events
+    whether they pass the veto of --vetoCloseByMuonMass with this mass (in GeV), without
+    applying it""",
+)
+parser.add_argument(
+    "--closeByMuonMassHist",
+    action="store_true",
+    help="""With --closeByMuonVetoCategory, store for the events that fail the veto the mass of
+    the selected muon and the leading close-by muon, in the mT and isolation regions""",
+)
+parser.add_argument(
+    "--qcdGenDimuonHists",
+    action="store_true",
+    help="""For the QCD MC, categorise the events by a prompt generator mu+mu- pair from a parton,
+    photon or Z (virtual photon in the parton shower): 0 none, 1 outside, 2 inside the phase
+    space of the DY samples (2 < m < 10 GeV with pT > 10 GeV, or m > 10 GeV). Stored as an axis
+    of the close-by muon mass histogram and in a histogram of the W-selected events""",
+)
+parser.add_argument(
+    "--noQCDPromptVeto",
+    action="store_true",
+    help="For studies: keep the QCD MC events whose selected muon matches a prompt generator muon",
+)
+parser.add_argument(
     "--scaleDYvetoFraction",
     type=float,
     default=-1.0,
@@ -236,6 +274,8 @@ if args.makeMCefficiency:
     )
 
 args = parser.parse_args()
+if args.closeByMuonMassHist and args.closeByMuonVetoCategory is None:
+    raise ValueError("--closeByMuonMassHist needs --closeByMuonVetoCategory")
 
 thisAnalysis = ROOT.wrem.AnalysisType.Wmass
 isoBranch = muon_selections.getIsoBranch(args.isolationDefinition)
@@ -1083,6 +1123,12 @@ def build_graph(df, dataset):
     )
 
     df = muon_selections.veto_electrons(df)
+    if args.vetoCloseByMuonMass is not None:
+        df = muon_selections.veto_close_by_muons(df, massMax=args.vetoCloseByMuonMass)
+    elif args.closeByMuonVetoCategory is not None:
+        df = muon_selections.define_close_by_muons(
+            df, massMax=args.closeByMuonVetoCategory
+        )
     df = muon_selections.apply_met_filters(df)
 
     if args.makeMCefficiency:
@@ -1219,9 +1265,10 @@ def build_graph(df, dataset):
                 )
     if isQCDMC:
         df = generator_level_definitions.define_postfsr_vars(df)
-        df = df.Filter(
-            "wrem::hasMatchDR2(goodMuons_eta0,goodMuons_phi0,GenPart_eta[postfsrMuons],GenPart_phi[postfsrMuons],0.09) == 0"
-        )
+        if not args.noQCDPromptVeto:
+            df = df.Filter(
+                "wrem::hasMatchDR2(goodMuons_eta0,goodMuons_phi0,GenPart_eta[postfsrMuons],GenPart_phi[postfsrMuons],0.09) == 0"
+            )
 
     if args.forceValidCVH:
         if dataset.is_data:
@@ -2268,6 +2315,67 @@ def build_graph(df, dataset):
         )
         results.append(nominal_withUtAngleCosine)
 
+    axes_accept = [
+        hist.axis.Regular(1, template_mineta, template_maxeta, name="eta", flow=False),
+        hist.axis.Regular(1, template_minpt, template_maxpt, name="pt", flow=False),
+        *axes_abcd,
+    ]
+    cols_accept = [
+        "goodMuons_eta0",
+        "goodMuons_pt0",
+        "transverseMass",
+        "goodMuons_relIso0",
+    ]
+    if args.qcdGenDimuonHists:
+        axis_qcdGenDimuon = hist.axis.Integer(0, 3, name="qcdGenDimuon", flow=False)
+        if isQCDMC:
+            df = df.Define(
+                "qcdGenDimuon_kin",
+                "wrem::genPromptDimuonFromParton(GenPart_pdgId, GenPart_genPartIdxMother, GenPart_status, GenPart_statusFlags, GenPart_pt, GenPart_eta, GenPart_phi)",
+            )
+            df = df.Define(
+                "qcdGenDimuon",
+                """qcdGenDimuon_kin[0] < 0 ? 0 : (((qcdGenDimuon_kin[0] > 2 && qcdGenDimuon_kin[0] < 10
+                && qcdGenDimuon_kin[1] > 10) || qcdGenDimuon_kin[0] > 10) ? 2 : 1)""",
+            )
+        else:
+            df = df.DefinePerSample("qcdGenDimuon", "0")
+        cols_qcd = ["qcdGenDimuon", *cols_accept]
+        if not dataset.is_data:
+            cols_qcd.append("nominal_weight")
+        results.append(
+            df.HistoBoost(
+                "qcdGenDimuon_regions",
+                [axis_qcdGenDimuon, *axes_accept],
+                cols_qcd,
+                storage=hist.storage.Weight(),
+            )
+        )
+
+    if args.closeByMuonMassHist:
+        # the events failing the close-by muon veto: mass of the selected muon and the
+        # highest pT close-by muon, in the acceptance of the nominal histogram
+        df_closeBy = df.Filter("!passCloseByMuonVeto")
+        df_closeBy = df_closeBy.Define(
+            "closeByMuon_mll",
+            "closeByMuons_pairMass[closeByMuons][ArgMax(Muon_pt[closeByMuons])]",
+        )
+        axes_closeBy = [hist.axis.Regular(240, 0, 12, name="mll"), *axes_accept]
+        cols_closeBy = ["closeByMuon_mll", *cols_accept]
+        if args.qcdGenDimuonHists:
+            axes_closeBy.append(axis_qcdGenDimuon)
+            cols_closeBy.append("qcdGenDimuon")
+        if not dataset.is_data:
+            cols_closeBy.append("nominal_weight")
+        results.append(
+            df_closeBy.HistoBoost(
+                "closeByMuon_mll",
+                axes_closeBy,
+                cols_closeBy,
+                storage=hist.storage.Weight(),
+            )
+        )
+
     if dataset.is_data:
         nominal = df.HistoBoost("nominal", axes, cols)
         results.append(nominal)
@@ -2305,6 +2413,9 @@ def build_graph(df, dataset):
                 "transverseMass",
                 "goodMuons_relIso0",
             ]
+            if args.closeByMuonVetoCategory is not None:
+                axes_sel.append(hist.axis.Boolean(name="passCloseByMuonVeto"))
+                cols_sel.append("passCloseByMuonVeto")
             for col in ["massVgen", "massVlhe"]:
                 results.append(
                     df.HistoBoost(
