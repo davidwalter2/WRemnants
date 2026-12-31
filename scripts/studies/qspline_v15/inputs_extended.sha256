@@ -1,0 +1,17 @@
+da98f417b8e77efc96b5e723230995b2207ed4f930a7f26343b9e98ca09b2258  ../ZMass/calibration_studies/resolution/qspline_lowrank_model.py
+b068519cb9d82420e71cd344f9c3ef8e77c73d0aed9a7386dcc30a83ca69c6b7  ../ZMass/calibration_studies/resolution/qspline_ptsmooth_tables.py
+bbacfc4cee45de83c615fded60023aa7293a07dd53b395af8f75994d6deafcb6  ../ZMass/calibration_studies/resolution/qspline_response_tables.py
+2dcaafb0b5535302e295473741b5316d8d882598b45bcf7eba61a383fc930457  wremnants-data/data/calibration/muon_response_quantile_splines.npz
+9a4519829160fcf07981adab83136f55b98ca351ac2faebbdafa6f3bb3d00c31  wremnants-data/data/calibration/muon_response.tflite
+afbffbeebda77b21b0123b46222d97e58e5ed1d7dd8b8b365cb3030b842ec595  wremnants/production/include/muon_response_quantile_splines.hpp
+b1439d8a8d302c4a77ec50ee0f7d5cc159366ea684976a9ff32353884e5f7279  /ceph/submit/data/user/d/david_w/ZMass/qspline_261218/ideal/extension/J.txt
+e6603cf1d0d246cc30e259f1da1bda4c0314c2d561da4f2295b405b1995536de  /ceph/submit/data/user/d/david_w/ZMass/qspline_261218/ideal/extension/Y.txt
+9a923e54f32256961acb494acfa7f7820a3d55ae6fc43631fc3a5772c1f41011  /ceph/submit/data/user/d/david_w/ZMass/qspline_261218/ideal/extension/W.txt
+5f3adfcdc589eae756fe5515c68944ea28176ab523bab6c8af0cb1cee4e7c223  /ceph/submit/data/user/d/david_w/ZMass/qspline_261218/ideal/extension/Z.txt
+7d089cfa2e48dffb63d9db2080c5ef3ab33f0e2e65ca6d936339393895bc614e  /ceph/submit/data/user/d/david_w/ZMass/qspline_261218/ideal/extension/K.txt
+aed0ef178507f62485b0a7ba0b7094573e3cc612910ca5bcffde3c7378ad9df2  /ceph/submit/data/user/d/david_w/ZMass/qspline_261218/ideal/extension/Pi.txt
+4462e1d393c7e2141cfca73355a572a23b4318820212e003a87f91c03a297218  /ceph/submit/data/user/d/david_w/ZMass/qspline_261218/ideal/extension/muon200.npz
+1a58fe40d0c453e816d81b926611d225343f8aec888b168ca649d7449a9890fc  /ceph/submit/data/user/d/david_w/ZMass/qspline_261218/ideal/extension/K150.npz
+6e21c8ffe567c00fc84fa14649ac54d700b8e62aff6864c01f5665aa673a4d13  /ceph/submit/data/user/d/david_w/ZMass/qspline_261218/ideal/extension/Pi150.npz
+9edb5920c45ef87be6bae0b12762835bc2cba2087f911eef2148760b500e1b96  /ceph/submit/data/user/d/david_w/ZMass/qspline_261218/ideal/extension/Kquality.npz
+974ca2d848338b6ab2adf62cc402db74e4a24145e5d02bd581556927e68bba74  /ceph/submit/data/user/d/david_w/ZMass/qspline_261218/ideal/extension/Piquality.npz

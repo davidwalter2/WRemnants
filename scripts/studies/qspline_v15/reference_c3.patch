@@ -1,0 +1,38 @@
+--- a/qspline_lowrank_model.py
++++ b/qspline_lowrank_model.py
+@@ -17,7 +17,7 @@
+ solution, inside the iteration of the errors from the fitted increments.
+ 
+ Tails: Q' continues as exp(kappa |t - Tj|) beyond the junction Tj(pT), with kappa(pT) the slope of a
+-straight line through ln Q' over the last unit of t before Tj, clipped to [0, --kappaMax]; Q, Q' continuous.
++straight line through ln Q' over the last unit of t before Tj, clipped to [0, --kappaMax]; a compact C3 bridge joins the spline to this tail.
+ The junction is NOT the global level range T: at high pT the data reach only |t| ~ 3.0-3.3 against T ~ 3.75-4,
+ and both the full-rank and the reduced-rank solutions are wild beyond the reach (Q' x100, or negative). So
+ Tj(pT) = clip(reach(pT), 1.5, T) - margin, reach(pT) a cubic spline in pT fitted to the level reach of the
+@@ -186,6 +186,26 @@
+             # (e^{kappa d} - 1) / kappa, continuous at kappa -> 0
+             g = np.where(kap > 1e-12, np.expm1(kd) / np.where(kap > 1e-12, kap, 1.0), d)
+             tail = [q0 + s * q1 * g, q1 * e, s * kap * q1 * e, kap**2 * q1 * e]
++            # Same C3 join as muon_response_quantile_splines.hpp. The
++            # correction has compact support and preserves positive Q'.
++            q2, q3 = [(self.v[j](Tj) * u[mk]).sum(axis=1) for j in (2, 3)]
++            A = s * q2 / q1 - kap
++            B = q3 / q1 - kap**2
++            h = 1. / np.maximum(2., np.maximum(abs(A)/1.2, np.sqrt(abs(B)/6.)))
++            a = h * A / 2
++            b = 4*a + h*h*B/6
++            x = np.minimum(d/h, 1.)
++            y = 1. - x
++            v = x*x*(a+b*x)
++            dv = x*(2*a+3*b*x)
++            ddv = 2*a+6*b*x
++            tail[0] += s*q1*h*y**4*v
++            if order >= 1:
++                tail[1] += q1*y**3*(y*dv-4*v)
++            if order >= 2:
++                tail[2] += s*q1/h*y*y*(y*y*ddv-8*y*dv+12*v)
++            if order >= 3:
++                tail[3] += q1/(h*h)*y*(6*b*y**3-12*y*y*ddv+36*y*dv-24*v)
+             for k in range(order + 1):
+                 out[k][mk] = tail[k]
+         return out
