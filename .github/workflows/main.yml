@@ -144,6 +144,7 @@ jobs:
           scripts/tests/test_unfolding_variations.py
           scripts/tests/test_unfolding_efficiency_comparison.py
           scripts/tests/test_upsilon_iso_summary.py
+          scripts/tests/test_quarkonium_cards.py
           scripts/tests/test_correlate_signal_mcstat.py
           scripts/tests/test_mcstat_fold_systematics.py
           scripts/tests/test_nominal_out_of_acceptance.py
