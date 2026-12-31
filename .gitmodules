@@ -5,7 +5,7 @@
 [submodule "wremnants-data"]
 	path = wremnants-data
 	url = https://gitlab.cern.ch/dwalter/wremnants-data.git
-	branch = 261021_dev
+	branch = main
 [submodule "wums"]
 	path = wums
 	url = https://github.com/WMass/wums.git
