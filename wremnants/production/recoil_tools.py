@@ -5,10 +5,18 @@ import hist
 import numpy as np
 import ROOT
 
+import narf.histutils
 import narf.tfliteutils  # noqa: F401 (load the runtime for recoil_helper.hpp)
 from wremnants.production import generator_level_definitions
 from wremnants.utilities import binning, common, samples
 from wremnants.utilities.io_tools import input_tools
+
+# Keep compatibility with narf versions predating dense tensor staging.
+_recoil_fill_options = (
+    {"contiguous_tensor": True}
+    if hasattr(narf.histutils, "_tensor_fill_buffer")
+    else {}
+)
 
 
 def _load_tflite_interpreter(fIn):
@@ -1593,6 +1601,7 @@ class Recoil:
                 cols + [self.recoil_unc_stat_weights_with_nom],
                 tensor_axes=[self.recoil_var_ax_stat],
                 storage=storage_type,
+                **_recoil_fill_options,
             )
         )
         if self.nsyst > 0:
@@ -1651,6 +1660,7 @@ class Recoil:
                 cols_ + [self.recoil_unc_stat_weights_with_nom],
                 tensor_axes=[self.recoil_var_ax_stat],
                 storage=storage_type,
+                **_recoil_fill_options,
             )
         )
         if self.nsyst > 0:
@@ -1664,6 +1674,18 @@ class Recoil:
                 )
             )
         return df
+
+    def setup_recoil_stat(self):
+        # Materialize only the final weighted tensor. The explicit return
+        # type evaluates the Eigen expression before leaving the RDF lambda.
+        self.recoil_unc_stat_weights_with_nom = "recoil_unc_stat_weights_with_nom"
+        self.df = self.df.Define(
+            self.recoil_unc_stat_weights_with_nom,
+            "return decltype(recoil_corr.unc_weights)(nominal_weight * recoil_corr.unc_weights);",
+        )
+        self.recoil_var_ax_stat = hist.axis.Integer(
+            0, self.nstat, name="recoil_unc", underflow=False, overflow=False
+        )
 
     def setup_recoil_syst(self):
         """
@@ -1715,16 +1737,7 @@ class Recoil:
                 self.axis_mt,
             ]
 
-        # statistical uncertainties
-        self.df = self.df.Define("recoil_unc_stat_weights", "recoil_corr.unc_weights")
-        self.recoil_unc_stat_weights_with_nom = "recoil_unc_stat_weights_with_nom"
-        self.df = self.df.Define(
-            self.recoil_unc_stat_weights_with_nom,
-            "auto res = recoil_unc_stat_weights; res = nominal_weight*res; return res;",
-        )
-        self.recoil_var_ax_stat = hist.axis.Integer(
-            0, self.nstat, name="recoil_unc", underflow=False, overflow=False
-        )
+        self.setup_recoil_stat()
 
         # systematic uncertainties
         self.setup_recoil_syst()
@@ -1767,16 +1780,7 @@ class Recoil:
             cols = hNames
             axes = [self.axis_MET_pt, self.axis_mt, self.axis_recoil_magn]
 
-        # statistical uncertainties
-        self.df = self.df.Define("recoil_unc_stat_weights", "recoil_corr.unc_weights")
-        self.recoil_unc_stat_weights_with_nom = "recoil_unc_stat_weights_with_nom"
-        self.df = self.df.Define(
-            self.recoil_unc_stat_weights_with_nom,
-            "auto res = recoil_unc_stat_weights; res = nominal_weight*res; return res;",
-        )
-        self.recoil_var_ax_stat = hist.axis.Integer(
-            0, self.nstat, name="recoil_unc", underflow=False, overflow=False
-        )
+        self.setup_recoil_stat()
 
         # systematic uncertainties
         self.setup_recoil_syst()

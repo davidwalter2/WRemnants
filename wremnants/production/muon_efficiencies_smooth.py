@@ -62,6 +62,7 @@ def make_muon_efficiency_helpers_smooth(
     # antitrigger is P(failTrigger|IDIP), SF obtained from trigger SF as (1-SF*effMC)/(1-effMC), similarly to antiiso
     trigEff_types=["trigger", "antitrigger"],
     isoEff_types=["iso", "isonotrig", "antiiso", "isoantitrig"],
+    sparse_stat=False,
 ):
 
     logger.debug("Make efficiency helper smooth")
@@ -767,39 +768,32 @@ def make_muon_efficiency_helpers_smooth(
             effStat_manager[effStatKey]["boostHist"]
         )
         if is3D:
-            if "sf_iso" in effStatKey:
-                helper_stat = ROOT.wrem.muon_efficiency_smooth_helper_stat_iso_utDep[
-                    templateAnalysisArg,
-                    netabins,
-                    nPtEigenBins,
-                    ncharges,
-                    type(sf_stat_pyroot),
-                ](ROOT.std.move(sf_stat_pyroot))
-            else:
-                helper_stat = ROOT.wrem.muon_efficiency_smooth_helper_stat_utDep[
-                    templateAnalysisArg,
-                    netabins,
-                    nPtEigenBins,
-                    ncharges,
-                    type(sf_stat_pyroot),
-                ](ROOT.std.move(sf_stat_pyroot))
+            helper_class = (
+                ROOT.wrem.muon_efficiency_smooth_helper_stat_iso_utDep
+                if "sf_iso" in effStatKey
+                else ROOT.wrem.muon_efficiency_smooth_helper_stat_utDep
+            )
         else:
-            if "sf_iso" in effStatKey:
-                helper_stat = ROOT.wrem.muon_efficiency_smooth_helper_stat_iso[
-                    templateAnalysisArg,
-                    netabins,
-                    nPtEigenBins,
-                    ncharges,
-                    type(sf_stat_pyroot),
-                ](ROOT.std.move(sf_stat_pyroot))
-            else:
-                helper_stat = ROOT.wrem.muon_efficiency_smooth_helper_stat[
-                    templateAnalysisArg,
-                    netabins,
-                    nPtEigenBins,
-                    ncharges,
-                    type(sf_stat_pyroot),
-                ](ROOT.std.move(sf_stat_pyroot))
+            helper_class = (
+                ROOT.wrem.muon_efficiency_smooth_helper_stat_iso
+                if "sf_iso" in effStatKey
+                else ROOT.wrem.muon_efficiency_smooth_helper_stat
+            )
+        params = (
+            templateAnalysisArg,
+            netabins,
+            nPtEigenBins,
+            ncharges,
+            type(sf_stat_pyroot),
+        )
+        if sparse_stat and hasattr(ROOT.narf, "SparseTensor"):
+            # At most two muons, each affecting a single eta/charge slice.
+            params += (
+                ROOT.narf.SparseTensor[
+                    2 * nPtEigenBins, netabins, nPtEigenBins, ncharges
+                ],
+            )
+        helper_stat = helper_class[params](ROOT.std.move(sf_stat_pyroot))
         # make new versions of these axes without overflow/underflow to index the tensor
         if isinstance(axis_eta_eff, bh.axis.Regular):
             axis_eta_eff_tensor = hist.axis.Regular(

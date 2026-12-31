@@ -123,6 +123,13 @@ jobs:
           scripts/ci/run_with_singularity.sh scripts/ci/setup_and_run_python.sh
           narf/test/testeventloopexception.py
 
+      - name: Check tensor histogram fills and muon and recoil weights
+        run: |
+          for test in narf/test/testfillflat.py narf/test/testsparseweights.py \
+                      scripts/tests/test_sparse_efficiency.py scripts/tests/test_recoil_components.py; do
+            scripts/ci/run_with_singularity.sh scripts/ci/setup_and_run_python.sh "$test" || exit 1
+          done
+
       - name: run unit tests
         run: >-
           scripts/ci/run_with_singularity.sh scripts/ci/setup_and_run_python.sh -m pytest
