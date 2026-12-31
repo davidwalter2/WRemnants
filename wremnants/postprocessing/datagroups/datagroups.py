@@ -105,6 +105,8 @@ class Datagroups(object):
         # m folds. Kept folds are processed alongside the summed histograms, in
         # Datagroup.hists_folds, and only used to write the fold templates.
         self.mcStatFolds = 0
+        # variations with a name matching one of these are shared across the folds
+        self.mcStatFoldsSharedPatterns = []
         # nominal fold templates written per process, and why variations were not
         self.mcStatFoldNominals = {}
         self.mcStatFoldSummary = {}
@@ -148,6 +150,8 @@ class Datagroups(object):
         self.lumiScaleVarianceLinearly = []
 
         self.channel = "ch0"
+        # reco channel that measures the gen-level yields of a masked channel
+        self.recoChannel = None
         self.excludeSyst = None
         self.keepSyst = None
         self.absorbSyst = None
@@ -680,6 +684,10 @@ class Datagroups(object):
                         h = self.readHist(
                             self.nominalName, member, "", keepMCStatFolds=True
                         )
+                        if not preOpMap:
+                            # with a preOp the gen bins are already variations, for
+                            # which the broadcast of the nominal is correct
+                            h = self.nominalOutOfAcceptance(h, group, baseName, syst)
                         usedNominal = True
                     else:
                         logger.warning(str(e))
@@ -805,6 +813,29 @@ class Datagroups(object):
         if nominalIfMissing and not matched_groups:
             raise ValueError(f"Did not find systematic {syst} for any processes!")
         return matched_groups
+
+    def nominalOutOfAcceptance(self, h, group, baseName, syst):
+        """The nominal histogram `h` of a group member without the reco x gen histogram
+        `syst` of the unfolding that other members of the group have, e.g. low-mass DY
+        next to the Z signal: its events are outside of the acceptance. Without the gen
+        axes they would be broadcast into every gen bin. Other histograms are returned
+        unchanged."""
+        for member in group.members:
+            try:
+                href = self.readHist(baseName, member, syst)
+            except ValueError:
+                continue
+            break
+        else:
+            return h
+        gen_axes = [a for a in href.axes if a.name not in h.axes.name]
+        if "acceptance" not in [a.name for a in gen_axes]:
+            return h
+        hout = hist.Hist(*h.axes, *gen_axes, storage=h.storage_type())
+        # acceptance = False, any gen bin
+        index = tuple(a.index(False) if a.name == "acceptance" else 0 for a in gen_axes)
+        hout.view(flow=True)[(..., *index)] = h.view(flow=True)
+        return hout
 
     def processMemberHist(
         self, h, group, i, member, procName, preOpMap, preOpArgs, forceNonzero
@@ -1991,6 +2022,11 @@ class Datagroups(object):
 
             for var_name, hists in var_map.items():
                 hists_folds = var_map_folds.get(var_name)
+                if hists_folds is not None and any(
+                    p.search(var_name) for p in self.mcStatFoldsSharedPatterns
+                ):
+                    self.recordMCStatFoldReason("requested", proc, var_name)
+                    hists_folds = None
                 matched_groups = groups[:]
                 if splitGroup is not None:
                     matched_groups.extend(

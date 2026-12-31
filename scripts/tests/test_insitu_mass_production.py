@@ -56,6 +56,8 @@ class TestMassAxis(unittest.TestCase):
         ):
             with self.subTest(flag=flag), self.assertRaisesRegex(ValueError, flag):
                 mass_axis(**{flag: True})
+        # the POI as NOI unfolding only adds histograms
+        self.assertEqual(mass_axis(unfolding=True, poiAsNoi=True).name, "mll")
 
     def test_kinematic_support(self):
         eta = hist.axis.Regular(

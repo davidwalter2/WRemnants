@@ -583,6 +583,15 @@ Vec_f slice_vec(const Vec_f &vec, int start, int end) {
   return res;
 }
 
+// vec with a leading 1 if it is exactly one element shorter than n
+template <typename V> V prepend_missing_weight(const V &vec, std::size_t n) {
+  if (vec.size() + 1 != n)
+    return vec;
+  V res(n, 1);
+  std::copy(vec.begin(), vec.end(), res.begin() + 1);
+  return res;
+}
+
 template <std::ptrdiff_t N, typename V>
 auto vec_to_tensor(const V &vec, std::size_t start = 0) {
   if (N < 0 || start > vec.size() ||

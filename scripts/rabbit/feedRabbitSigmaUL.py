@@ -62,7 +62,7 @@ def make_parser():
     parser.add_argument(
         "--channelSigmaUL",
         nargs="+",
-        default=["ch0_masked"],
+        default=["chZ_masked"],
         help="Channel name for the sigmaUL distribution inside the selected fit-result mapping.",
     )
     parser.add_argument(

@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "csVariables.hpp"
 #include "muon_response_quantile_splines.hpp"
 
 // Generalized on-the-fly folding of muon momentum variations with the
@@ -554,9 +555,85 @@ enum class FoldedZAxisKind : int {
   PT_SECOND = 5,
   PT_MINUS = 6,
   PT_PLUS = 7,
+  EXTRA = 100, // EXTRA + i: component i of the EXTRA observable
 };
 
-class FoldedZTrajectoryHelper {
+// Muon kinematics at one point of a trajectory, in the order of the two legs
+// of the trajectory helper.
+struct FoldedDileptonPoint {
+  double pt[2];
+  double eta[2];
+  double phi[2];
+  int charge[2];
+};
+
+// Observables without closed-form crossings, evaluated along the trajectory
+// with the same helpers as for the realised event. Each returns N values, the
+// axis kinds EXTRA + i.
+struct FoldedNoExtra {
+  static constexpr std::size_t N = 0;
+  std::array<double, 0> operator()(const FoldedDileptonPoint &) const {
+    return {};
+  }
+};
+
+// Quantile of the recoil projection uT = pt_probe_hat . (pt_probe + pt_tag),
+// clamped to [ut_lo, ut_hi], in the (eta, pt[, charge]) cell of the probe
+// (first leg).
+template <typename HELPER, bool WithCharge> class FoldedRecoUTQuantile {
+public:
+  static constexpr std::size_t N = 1;
+
+  FoldedRecoUTQuantile(const HELPER &helper, const double ut_lo,
+                       const double ut_hi)
+      : helper_(helper), ut_lo_(ut_lo), ut_hi_(ut_hi) {}
+
+  std::array<double, 1> operator()(const FoldedDileptonPoint &p) const {
+    const double ut = std::clamp(
+        p.pt[0] + p.pt[1] * std::cos(p.phi[0] - p.phi[1]), ut_lo_, ut_hi_);
+    if constexpr (WithCharge) {
+      return {helper_(ut, p.eta[0], p.pt[0], double(p.charge[0]))};
+    } else {
+      return {helper_(ut, p.eta[0], p.pt[0])};
+    }
+  }
+
+private:
+  mutable HELPER helper_; // read-only lookup without a const operator()
+  double ut_lo_;
+  double ut_hi_;
+};
+
+// Quantiles of the Collins-Soper angles: phi* in bins of (ptll, |yll|) and
+// cos(theta*) in bins of (phi*, ptll, |yll|).
+template <typename HELPER_PHI, typename HELPER_COS> class FoldedCSQuantiles {
+public:
+  static constexpr std::size_t N = 2;
+
+  FoldedCSQuantiles(const HELPER_PHI &helper_phi, const HELPER_COS &helper_cos)
+      : helper_phi_(helper_phi), helper_cos_(helper_cos) {}
+
+  std::array<double, 2> operator()(const FoldedDileptonPoint &p) const {
+    const int plus = p.charge[0] > 0 ? 0 : 1;
+    const PtEtaPhiMVector vplus(p.pt[plus], p.eta[plus], p.phi[plus],
+                                kMuonMass);
+    const PtEtaPhiMVector vminus(p.pt[1 - plus], p.eta[1 - plus],
+                                 p.phi[1 - plus], kMuonMass);
+    const auto ll = PxPyPzEVector(vplus) + PxPyPzEVector(vminus);
+    const CSVars cs = csSineCosThetaPhi(vplus, vminus);
+    const double phi = cs.phi();
+    const double ptll = ll.pt();
+    const double absyll = std::fabs(ll.Rapidity());
+    return {helper_phi_(phi, ptll, absyll),
+            helper_cos_(cs.costheta, phi, ptll, absyll)};
+  }
+
+private:
+  mutable HELPER_PHI helper_phi_; // read-only lookups without const operator()
+  mutable HELPER_COS helper_cos_;
+};
+
+template <typename EXTRA = FoldedNoExtra> class FoldedZTrajectoryHelper {
 public:
   using out_t = FoldedTrajectory;
 
@@ -566,11 +643,11 @@ public:
       const double mass_max, const std::vector<int> &axis_kinds,
       const std::vector<std::vector<double>> &axis_edges, const int iso_mode_1,
       const int iso_mode_2, const double iso_thresh, const bool ipw,
-      const double pwindow_floor)
+      const double pwindow_floor, const EXTRA &extra)
       : response_(response.response_ptr()), pt_min_(pt_min), pt_max_(pt_max),
         mass_min_(mass_min), mass_max_(mass_max), axis_edges_(axis_edges),
         iso_mode_{iso_mode_1, iso_mode_2}, iso_thresh_(iso_thresh), ipw_(ipw),
-        pwindow_floor_(pwindow_floor) {
+        pwindow_floor_(pwindow_floor), extra_(extra) {
     if (!(pt_min_ > 0.) || !(pt_max_ > pt_min_)) {
       throw std::runtime_error("FoldedZTrajectoryHelper: invalid pt window");
     }
@@ -582,8 +659,19 @@ public:
           "FoldedZTrajectoryHelper: axis_kinds / axis_edges size mismatch");
     }
     axis_kinds_.reserve(axis_kinds.size());
-    for (int k : axis_kinds) {
+    extra_axis_.fill(-1);
+    for (std::size_t a = 0; a < axis_kinds.size(); ++a) {
+      const int k = axis_kinds[a];
       axis_kinds_.push_back(static_cast<FoldedZAxisKind>(k));
+      const int comp = k - static_cast<int>(FoldedZAxisKind::EXTRA);
+      if (comp >= 0) {
+        if (comp >= static_cast<int>(EXTRA::N) || axis_edges_[a].size() < 2) {
+          throw std::runtime_error("FoldedZTrajectoryHelper: invalid axis of "
+                                   "an extra observable");
+        }
+        extra_axis_[comp] = a;
+        has_extra_ = true;
+      }
     }
   }
 
@@ -607,6 +695,20 @@ public:
     const float genPt[2] = {genPt1, genPt2};
     const float genEta[2] = {genEta1, genEta2};
     const int genCharge[2] = {genCharge1, genCharge2};
+
+    // Only events inside the pt and mass window contribute. Not every selection
+    // implies it: failing-ID probes above pt_max_ are kept in the dataframe but
+    // are not in the histogram.
+    for (int l = 0; l < 2; ++l) {
+      if (!(recPt[l] >= pt_min_) || !(recPt[l] <= pt_max_))
+        return traj;
+    }
+    const double mll =
+        folding_detail::DileptonLegKin(recEta[0], recPhi[0], recPt[1],
+                                       recEta[1], recPhi[1])
+            .mll_at(recPt[0]);
+    if (!(mll >= mass_min_) || !(mll <= mass_max_))
+      return traj;
 
     std::vector<double> knots;
     knots.reserve(64);
@@ -758,9 +860,23 @@ public:
             }
           }
           break;
+        default: // extra observables, below
+          break;
         }
       }
       folding_detail::sort_and_dedup(knots);
+
+      FoldedDileptonPoint point;
+      for (int i = 0; i < 2; ++i) {
+        point.pt[i] = recPt[i];
+        point.eta[i] = recEta[i];
+        point.phi[i] = recPhi[i];
+        point.charge[i] = recCharge[i];
+      }
+      if (has_extra_) {
+        add_extra_crossings(l, point, genPt[l], genEta[l], genCharge[l], knots);
+        folding_detail::sort_and_dedup(knots);
+      }
 
       FoldedLegIntervals leg;
       if (!folding_detail::eval_leg_on_knots(
@@ -772,6 +888,14 @@ public:
       const std::size_t nint = leg.x.size() - 1;
       for (std::size_t j = 0; j < nint; ++j) {
         const double xm = 0.5 * (leg.x[j] + leg.x[j + 1]);
+        if (has_extra_) {
+          point.pt[l] = xm;
+          const auto vals = extra_(point);
+          for (std::size_t i = 0; i < EXTRA::N; ++i) {
+            if (extra_axis_[i] >= 0)
+              traj.obs[extra_axis_[i]].push_back(vals[i]);
+          }
+        }
         for (std::size_t a = 0; a < axis_kinds_.size(); ++a) {
           switch (axis_kinds_[a]) {
           case FoldedZAxisKind::MLL:
@@ -798,6 +922,8 @@ public:
           case FoldedZAxisKind::PT_PLUS:
             traj.obs[a].push_back(recCharge[l] > 0 ? xm : double(recPt[p]));
             break;
+          default: // extra observables, above
+            break;
           }
         }
       }
@@ -808,6 +934,89 @@ public:
   }
 
 private:
+  using bins_t = std::array<int, EXTRA::N>;
+
+  // bins of the extra observables at x = pt of leg l
+  bins_t extra_bins(const int l, FoldedDileptonPoint &point,
+                    const double x) const {
+    point.pt[l] = x;
+    const auto vals = extra_(point);
+    bins_t res{};
+    for (std::size_t i = 0; i < EXTRA::N; ++i) {
+      if (extra_axis_[i] < 0)
+        continue;
+      const auto &edges = axis_edges_[extra_axis_[i]];
+      res[i] = std::upper_bound(edges.begin(), edges.end(), vals[i]) -
+               edges.begin();
+    }
+    return res;
+  }
+
+  // Crossings of the extra observables between a and b by bisection, with the
+  // bins ia and ib at the two ends.
+  void bisect_extra(const int l, FoldedDileptonPoint &point, const double a,
+                    const bins_t &ia, const double b, const bins_t &ib,
+                    std::vector<double> &out) const {
+    if (ia == ib)
+      return;
+    const double m = 0.5 * (a + b);
+    if (b - a < kCrossingTolerance) {
+      out.push_back(m);
+      return;
+    }
+    const bins_t im = extra_bins(l, point, m);
+    bisect_extra(l, point, a, ia, m, im, out);
+    bisect_extra(l, point, m, im, b, ib, out);
+  }
+
+  // The observables have no closed-form crossings and can jump at the sorted
+  // `knots` (bins of the quantile helpers). Between two knots they are scanned
+  // at points that follow the response, in steps of a quarter of its width, and
+  // each change of the bin is located by bisection.
+  void add_extra_crossings(const int l, FoldedDileptonPoint &point,
+                           const float genPt, const float genEta,
+                           const int genCharge,
+                           std::vector<double> &knots) const {
+    if constexpr (EXTRA::N > 0) {
+      const auto model = response_->muon(genPt, response_->eta_bin(genEta),
+                                         genCharge > 0 ? 1 : 0);
+      std::vector<double> scan;
+      scan.reserve(64);
+      model.sample(5., kScanStep, scan);
+      const double xgen = double(genPt) * std::cosh(double(genEta)) /
+                          std::cosh(point.eta[l]);
+      for (double &s : scan)
+        s = s > 0. ? xgen / s : 0.;
+      std::sort(scan.begin(), scan.end());
+
+      std::vector<double> crossings;
+      const std::size_t n = knots.size();
+      for (std::size_t i = 0; i + 1 < n; ++i) {
+        const double eps = 1e-6 * (knots[i + 1] - knots[i]);
+        const double lo = knots[i] + eps;
+        const double hi = knots[i + 1] - eps;
+        if (scan.empty() || hi < scan.front() || lo > scan.back())
+          continue; // no support of the response
+        double a = lo;
+        bins_t ia = extra_bins(l, point, a);
+        for (auto it = std::upper_bound(scan.begin(), scan.end(), lo);; ++it) {
+          const bool last = it == scan.end() || *it >= hi;
+          const double b = last ? hi : *it;
+          const bins_t ib = extra_bins(l, point, b);
+          bisect_extra(l, point, a, ia, b, ib, crossings);
+          a = b;
+          ia = ib;
+          if (last)
+            break;
+        }
+      }
+      knots.insert(knots.end(), crossings.begin(), crossings.end());
+    }
+  }
+
+  static constexpr double kScanStep = 0.25;          // Gaussian levels
+  static constexpr double kCrossingTolerance = 1e-4; // GeV
+
   std::shared_ptr<const QuantileSplineResponse> response_;
   double pt_min_;
   double pt_max_;
@@ -819,6 +1028,9 @@ private:
   double iso_thresh_;
   bool ipw_;
   double pwindow_floor_;
+  EXTRA extra_;
+  std::array<int, EXTRA::N> extra_axis_; // position in axis_kinds_, or -1
+  bool has_extra_ = false;
 };
 
 // ---------------------------------------------------------------------------

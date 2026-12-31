@@ -182,3 +182,35 @@ def test_define_central_pdf_weight_bsm_and_bounds():
     )
     with pytest.raises(Exception):
         df_bad.AsNumpy(["central_pdf_weight"])
+
+
+def test_theory_corr_weights_follow_the_pdf_layout_of_the_sample():
+    generator = "scetlib_dyturbo_CT18Z_N3p0LL_N2LO_pdfas"
+    df = ROOT.RDataFrame(1).Define("nominal_weight_uncorr", "2.0")
+    df = df.Define("central_pdf_weight", "1.0")
+    df = df.DefinePerSample("theory_weight_truncate", "10.")
+    # sample of 2026: central CT18Z and its alphaS variations in separate branches
+    for branch, val in ((11, 9.0), (13, 1.0), (14, 1.1), (17, 0.9)):
+        df = df.Define(
+            f"LHEPdfWeightAltSet{branch}", f"ROOT::VecOps::RVec<float>{{{val}f}}"
+        )
+    col = f"{generator}_corr_weight"
+    df_new = theory_corrections.define_theory_corr_weight_column(
+        df, generator, "Ztautau10to50_2016PostVFP"
+    ).Define("w", f"std::vector<double>{{{col}(0), {col}(1), {col}(2)}}")
+    vals = list(df_new.Take["std::vector<double>"]("w").GetValue()[0])
+    assert vals == pytest.approx([2.0, 2.2, 1.8], rel=1e-6)
+
+    # layout of the central samples does not fit
+    df_old = theory_corrections.define_theory_corr_weight_column(
+        df, generator, "Zmumu_2016PostVFP"
+    ).Define("w", f"{col}(0)")
+    with pytest.raises(Exception):
+        df_old.Sum("w").GetValue()
+
+
+def test_prepend_missing_weight():
+    vec = ROOT.VecOps.RVec("float")([2.0, 3.0])
+    assert list(ROOT.wrem.prepend_missing_weight(vec, 3)) == [1.0, 2.0, 3.0]
+    for n in (2, 4):
+        assert list(ROOT.wrem.prepend_missing_weight(vec, n)) == [2.0, 3.0]

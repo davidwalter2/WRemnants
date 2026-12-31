@@ -105,6 +105,8 @@ dataDict = {
         ],
         "xsec": common.xsec_DYJetsToTauTauMass10to50 * common.Z_TAU_TO_LEP_RATIO,
         "group": "Ztautau",
+        # too few events to be useful
+        "auxiliary": True,
     },
     "Wplusmunu_2016PostVFP": {
         "filepaths": [

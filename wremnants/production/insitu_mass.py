@@ -24,12 +24,14 @@ def production_axis(args, window):
         "makeInsituEffMC",
         "makeUTQuantileHists",
         "makeCSQuantileHists",
-        "unfolding",
         "xnormOnly",
         "cvhEfficiencyHists",
     ):
         if getattr(args, option, None):
             raise ValueError(f"--insituMassBins is incompatible with --{option}")
+    if getattr(args, "unfolding", False) and not getattr(args, "poiAsNoi", False):
+        # the exact unfolding replaces the reco axes of the categories
+        raise ValueError("--insituMassBins with --unfolding needs --poiAsNoi")
     edges = np.asarray(args.insituMassBins or DEFAULT_EDGES, dtype=float)
     if edges.size < 2 or not np.all(np.isfinite(edges)) or np.any(np.diff(edges) <= 0):
         raise ValueError(

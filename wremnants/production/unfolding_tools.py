@@ -275,7 +275,15 @@ def reweight_to_fitresult(filename, result=None, mapping=None, channel=None):
         else:
             channels = mappings[mapping]["channels"]
 
-        if channel is None:
+        if isinstance(channel, (list, tuple)):
+            # the first one that exists
+            found = [c for c in channel if c in channels]
+            if not found:
+                raise RuntimeError(
+                    f"None of the channels {channel} in {list(channels.keys())}"
+                )
+            res = channels[found[0]]
+        elif channel is None:
             if len(channels.keys()) == 1:
                 res = next(iter(channels.values()))
             else:
@@ -394,7 +402,8 @@ class UnfolderZ:
         poi_as_noi=True,
         fitresult=None,
         fitresult_mapping=f"Select",
-        fitresult_channel="ch0_masked",
+        # older fit results have the channels numbered by input
+        fitresult_channel=("chZ_masked", "ch0_masked"),
         low_pu=False,
         response_gen_edges=None,
         response_corr_edges=None,

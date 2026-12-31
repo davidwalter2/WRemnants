@@ -682,6 +682,8 @@ _Z_FOLDED_AXIS_KINDS = {
 
 _Z_FOLDED_CONST_AXES = frozenset(
     {
+        "eta",
+        "charge",
         "etaPlus",
         "etaMinus",
         "absEtaPlus",
@@ -716,6 +718,31 @@ _Z_FOLDED_CONST_AXES = frozenset(
         common.mc_stat_fold_axis_name,
     }
 )
+
+
+FOLDED_Z_EXTRA_KIND = 100  # FoldedZAxisKind::EXTRA
+
+
+def make_folded_recoUT_extra(quantile_helper, ut_range, with_charge):
+    """The recoUT_quantile axis of the in-situ fail categories, for
+    add_folded_response_hists_dilepton with the probe as first muon."""
+    cls = ROOT.wrem.FoldedRecoUTQuantile[type(quantile_helper), with_charge]
+    return (
+        cls(quantile_helper, float(ut_range[0]), float(ut_range[1])),
+        ["recoUT_quantile"],
+    )
+
+
+def make_folded_cs_extra(quantile_helper_phi, quantile_helper_cos):
+    """The quantile axes of the Collins-Soper angles, for
+    add_folded_response_hists_dilepton."""
+    cls = ROOT.wrem.FoldedCSQuantiles[
+        type(quantile_helper_phi), type(quantile_helper_cos)
+    ]
+    return (
+        cls(quantile_helper_phi, quantile_helper_cos),
+        ["phiStarll_quantile", "cosThetaStarll_quantile"],
+    )
 
 
 def _is_folded_const_axis(name, const_axes):
@@ -999,20 +1026,34 @@ def add_folded_response_hists_dilepton(
     iso_branch="Muon_vtxAgnPfRelIso04_all",
     iso_modes=(1, 1),
     iso_thresh=0.15,
+    extra=None,
+    axis_kinds={},
     base_name="nominal",
     storage_type=hist.storage.Double(),
 ):
     """Book the generalized folded templates for dilepton Z events, folding both matched
     legs in 1D (holding the partner leg fixed, exact to first order) across all dependent
     axes present in `axes` (mll, ptll, yll, absYll, ptPlus, ptMinus, firstMuons_pt0,
-    secondMuons_pt0), clipped to the muon pT, dilepton mass, and per-leg isolation cuts.
+    secondMuons_pt0), clipped to the muon pT, dilepton mass, and per-leg isolation cuts
+    (iso_modes: 1 pass, -1 fail, 0 not tested).
+    `extra` = (C++ observable, axis names of its components) adds axes without closed-form
+    crossings, see make_folded_recoUT_extra and make_folded_cs_extra. `axis_kinds` maps
+    further axis names to a FoldedZAxisKind.
     """
     if folded is None:
         return df
+    axis_kinds = {**_Z_FOLDED_AXIS_KINDS, **axis_kinds}
+    if extra is None:
+        extra_obs = ROOT.wrem.FoldedNoExtra()
+    else:
+        extra_obs, extra_names = extra
+        axis_kinds.update(
+            {n: FOLDED_Z_EXTRA_KIND + i for i, n in enumerate(extra_names)}
+        )
     unknown_axes = [
         ax.name
         for ax in axes
-        if ax.name not in _Z_FOLDED_AXIS_KINDS
+        if ax.name not in axis_kinds
         and not _is_folded_const_axis(ax.name, _Z_FOLDED_CONST_AXES)
     ]
     if unknown_axes:
@@ -1020,22 +1061,22 @@ def add_folded_response_hists_dilepton(
             "add_folded_response_hists_dilepton: unsupported axis(es) "
             f"{unknown_axes} (not mapped along the muon pT trajectory and not "
             "known muon-pT-independent); supported dependent axes are "
-            f"{sorted(_Z_FOLDED_AXIS_KINDS)}"
+            f"{sorted(axis_kinds)}"
         )
     dep_indices = []
     dep_kinds = ROOT.std.vector["int"]()
     dep_axes = []
     for i, ax in enumerate(axes):
-        if ax.name in _Z_FOLDED_AXIS_KINDS:
+        if ax.name in axis_kinds:
             dep_indices.append(i)
-            dep_kinds.push_back(_Z_FOLDED_AXIS_KINDS[ax.name])
+            dep_kinds.push_back(axis_kinds[ax.name])
             dep_axes.append(ax)
     if not dep_indices:
         raise ValueError(
             "add_folded_response_hists_dilepton: no muon-pT-dependent axis in "
             f"{[a.name for a in axes]}"
         )
-    traj_helper = ROOT.wrem.FoldedZTrajectoryHelper(
+    traj_helper = ROOT.wrem.FoldedZTrajectoryHelper[type(extra_obs)](
         folded.response_helper,
         float(pt_range[0]),
         float(pt_range[1]),
@@ -1048,6 +1089,7 @@ def add_folded_response_hists_dilepton(
         float(iso_thresh),
         folded.ipw,
         folded.pwindow_floor,
+        extra_obs,
     )
     prefix = f"{base_name}_foldedResponse"
     for leg_i, leg_coll in ((1, first_muon), (2, second_muon)):

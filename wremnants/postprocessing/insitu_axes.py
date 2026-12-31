@@ -562,7 +562,8 @@ class InsituProbeModel(ParamModel):
         for key, v in self.indata.channel_info.items():
             if v["masked"] and not full:
                 continue
-            nbins_channel = int(np.prod([a.size for a in v["axes"]]))
+            # incl. the flow bins of masked channels that have them
+            nbins_channel = int(v["stop"] - v["start"])
             irnorm = tf.ones(
                 [nbins_channel, self.indata.nproc], dtype=self.indata.dtype
             )

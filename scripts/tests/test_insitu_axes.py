@@ -35,6 +35,12 @@ class TestInsituProbeModel(unittest.TestCase):
                 "masked": dict(axes=self.ss[:1], masked=True),
             },
         )
+        ibin = 0
+        for info in self.inputs.channel_info.values():
+            # as in FitInputData; the masked channel has flow bins in the tensor
+            size = int(np.prod([a.size + 2 * info["masked"] for a in info["axes"]]))
+            info.update(start=ibin, stop=ibin + size)
+            ibin += size
 
     def model(self, orders, *grouping, channels="ss,os"):
         return load_model(
@@ -106,8 +112,8 @@ class TestInsituProbeModel(unittest.TestCase):
         self.assertEqual(values.shape[0] - offset, 8)
         np.testing.assert_allclose(values[offset:], 1)
         with_mask = model.compute(tf.constant(param), full=True).numpy()
-        self.assertEqual(len(with_mask), len(values) + 8)
-        np.testing.assert_allclose(with_mask[-8:], 1)
+        self.assertEqual(len(with_mask), len(values) + 10)  # with flow
+        np.testing.assert_allclose(with_mask[-10:], 1)
 
     def test_signed_and_global_groupings(self):
         model = self.model("1,1:1", "eta:bins:-2.4:0:2.4", "none")

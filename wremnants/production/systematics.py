@@ -270,7 +270,12 @@ def define_mass_width_sin2theta_weights(df, proc):
 
         if proc in samples.zprocs:
             if df.HasColumn("MEParamWeightAltSet4"):
-                df = df.Alias("sin2thetaWeight_col", "MEParamWeightAltSet4")
+                # a few events (~1e-6) of the central samples miss the first weight, which
+                # is 1 within ~1e-4, and have the others shifted by one
+                df = df.Define(
+                    "sin2thetaWeight_col",
+                    f"wrem::prepend_missing_weight(MEParamWeightAltSet4, {nweights_sin2theta})",
+                )
             elif df.HasColumn("LHEReweightingWeight"):
                 logger.warning("sin2theta weights in new format to be defined")
                 df = df.Define(

@@ -276,11 +276,11 @@ if args.insituMassBins is not None:
         parser.error(str(exc))
     args.insituMassBins = fail_mass_axis.edges.tolist()
     args.insituPromptOnlyFails = True
-    # Stream unscaled datasets to the same file, as in the W histmaker.
-    # Datagroups applies the luminosity and combines the individual samples.
-    if args.sequentialEventLoops:
-        args.noScaleToData = True
-        args.aggregateGroups = []
+# Stream unscaled datasets to the same file, as in the W histmaker.
+# Datagroups applies the luminosity and combines the individual samples.
+if args.sequentialEventLoops:
+    args.noScaleToData = True
+    args.aggregateGroups = []
 if args.insituMassStudy:
     if (
         not args.insituEffMCFile
@@ -317,10 +317,10 @@ if fail_mass_axis is not None:
         logger.warning(
             "--onlyMainHistograms skips the variations needed by the in-situ efficiency fit"
         )
-    if args.sequentialEventLoops:
-        logger.info(
-            "Writing raw per-dataset histograms for normalization and grouping in Datagroups"
-        )
+if args.sequentialEventLoops:
+    logger.info(
+        "Writing raw per-dataset histograms for normalization and grouping in Datagroups"
+    )
 
 if args.responseGenBinning != "none" and not args.unfolding:
     raise ValueError("--responseGenBinning needs --unfolding")
@@ -1015,6 +1015,50 @@ folded_response_helpers = (
     if args.muonResponseFolded
     else None
 )
+
+# folded templates per category: isolation cut of the first and second leg (1 pass, -1 fail,
+# 0 not tested) and the quantile axes. The first leg is the probe in the in-situ mode, where
+# the isolation of the tag is not tested
+folded_channel_args = {}
+if folded_response_helpers is not None:
+    cs_extra = (
+        muon_calibration.make_folded_cs_extra(*quantile_helper_csVars)
+        if args.csVarsHist
+        else None
+    )
+    if insituMode:
+        _legs = dict(
+            first_muon="probeMuons",
+            second_muon="tagMuons",
+            axis_kinds={"pt": 4},  # FoldedZAxisKind::PT_FIRST
+        )
+        _ut_range = (axis_recoUT_fine.edges[0], axis_recoUT_fine.edges[-1] - 1e-4)
+        ut_extra = {
+            cat: (
+                muon_calibration.make_folded_recoUT_extra(h, _ut_range, with_charge)
+                if h is not None
+                else None
+            )
+            for cat, h, with_charge in (
+                ("failIso", quantile_helper_failIso, False),
+                ("failHLT", quantile_helper_failHLT, True),
+            )
+        }
+        folded_channel_args = {
+            "nominal": dict(_legs, iso_modes=(1, 0), extra=cs_extra),
+            "failIso": dict(_legs, iso_modes=(-1, 0), extra=ut_extra["failIso"]),
+            "failHLT": dict(_legs, iso_modes=(0, 0), extra=ut_extra["failHLT"]),
+            "failID": dict(_legs, iso_modes=(0, 0)),
+        }
+    else:
+        folded_channel_args = {
+            "nominal": dict(
+                first_muon="firstMuons",
+                second_muon="secondMuons",
+                iso_modes=(args.muonIsolation[0], args.muonIsolation[1]),
+                extra=cs_extra,
+            )
+        }
 
 smearinggradhelper = muon_calibration.make_smearing_grad_helper()
 
@@ -1869,6 +1913,12 @@ def build_graph(df, dataset):
         )
         # tag is the other leg (always passes ID & HLT)
         df_1HLT = df_1HLT.Define(
+            "tagMuons", "firstMuons_tag0 ? firstMuons : secondMuons"
+        )
+        df_1HLT = df_1HLT.Define(
+            "tagMuons_phi0", "firstMuons_tag0 ? firstMuons_phi0 : secondMuons_phi0"
+        )
+        df_1HLT = df_1HLT.Define(
             "tagMuons_pt0", "firstMuons_tag0 ? firstMuons_pt0 : secondMuons_pt0"
         )
         df_1HLT = df_1HLT.Define(
@@ -1925,6 +1975,10 @@ def build_graph(df, dataset):
             "static_cast<double>(wrem::zqtproj0_boson(probeMuons_pt0, probeMuons_phi0, ptll, phill))",
         )
         # tag is the other leg (also passes ID & HLT in the 2HLT category)
+        df_2HLT = df_2HLT.Define("tagMuons", "isEvenEvent ? secondMuons : firstMuons")
+        df_2HLT = df_2HLT.Define(
+            "tagMuons_phi0", "isEvenEvent ? secondMuons_phi0 : firstMuons_phi0"
+        )
         df_2HLT = df_2HLT.Define(
             "tagMuons_pt0", "isEvenEvent ? secondMuons_pt0 : firstMuons_pt0"
         )
@@ -2444,7 +2498,13 @@ def build_graph(df, dataset):
                     )
                 )
 
-            if args.unfolding and args.poiAsNoi and dataset.group == "Zmumu":
+            if (
+                args.unfolding
+                and args.poiAsNoi
+                and dataset.group == "Zmumu"
+                # no signal to unfold in the same-sign control regions
+                and not channel.startswith("ss_")
+            ):
                 unfolder_z.add_poi_as_noi_histograms(
                     df, results, axes, cols, channel=channel
                 )
@@ -2716,7 +2776,7 @@ def build_graph(df, dataset):
                         base_name=channel,
                     )
 
-                    if channel == "nominal" and folded_response_helpers is not None:
+                    if folded_response_helpers is not None:
                         df = muon_calibration.add_folded_response_hists_dilepton(
                             df,
                             axes,
@@ -2726,16 +2786,10 @@ def build_graph(df, dataset):
                             reco_sel_GF,
                             pt_range=(args.pt[1], args.pt[2]),
                             mass_range=(mass_min, mass_max),
-                            first_muon="firstMuons",
-                            second_muon="secondMuons",
                             iso_branch=isoBranch,
-                            iso_modes=(
-                                (1, 1)
-                                if insituMode
-                                else (args.muonIsolation[0], args.muonIsolation[1])
-                            ),
                             iso_thresh=isoThreshold,
                             base_name=channel,
+                            **folded_channel_args[info.get("category", channel)],
                         )
 
                     # pixel multiplicity uncertainties, only for the v9 CVH refit: the v15
@@ -2922,9 +2976,8 @@ channels = list(systematics.insitu_category_index)
 if fail_mass_axis is not None:
     channels.extend("ss_" + cat for cat in insitu_mass.FAIL_CATEGORIES)
 
-# The mass axis multiplies the size of every efficiency and theory variation.
 # With sequential loops hold only one dataset's tensors at a time.
-stream = fail_mass_axis is not None and args.sequentialEventLoops
+stream = args.sequentialEventLoops
 dataset_sets = ([d] for d in reversed(datasets)) if stream else [datasets]
 for batch in dataset_sets:
     resultdict = narf.build_and_run(batch[::-1], build_graph)
@@ -2932,7 +2985,7 @@ for batch in dataset_sets:
         systematics.normalize_ps_weight_hists(resultdict, base_name=channel)
     if folded_response_helpers is not None:
         muon_calibration.convert_folded_response_hists(
-            resultdict, folded_response_helpers, base_names=("nominal",)
+            resultdict, folded_response_helpers, base_names=channels
         )
     if not args.noScaleToData:
         scale_to_data(resultdict)

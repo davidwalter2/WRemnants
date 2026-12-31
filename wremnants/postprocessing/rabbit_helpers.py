@@ -17,6 +17,12 @@ from wums import logging
 logger = logging.child_logger(__name__)
 
 
+def scale_remainder(hpart, hnom, scale):
+    """The nominal with everything that is not in hpart (e.g. the nonprompt pairs,
+    for hpart the prompt ones) scaled."""
+    return hh.addHists(hnom, hpart, scale1=scale, scale2=1 - scale)
+
+
 def add_muon_insitu_efficiency_systs(datagroups, inputBaseName, passSystToFakes=True):
     """Declare the in-situ muon efficiency Chebyshev coefficients as
     unconstrained nuisances (not NOIs).
@@ -77,7 +83,6 @@ def add_muon_insitu_efficiency_systs(datagroups, inputBaseName, passSystToFakes=
         passToFakes=passSystToFakes,
         groups=[
             "muonInsituEff",
-            *insitu_step_group.values(),
             "experiment",
             "expNoLumi",
             "expNoCalib",
@@ -635,13 +640,26 @@ def add_recoil_uncertainty(
 
 
 def add_explicit_BinByBinStat(
-    datagroups, recovar, samples="signal_samples", wmass=False, source=None, label="Z"
+    datagroups,
+    recovar,
+    samples="signal_samples",
+    wmass=False,
+    source=None,
+    label="Z",
+    gen_datagroups=None,
 ):
     """
     add explicit bin by bin stat uncertainties
     Parameters:
     source (tuple of str): take variations from histogram with name given by f"{source[0]}_{source[1]}" (E.g. to correlate between detector level and gen level fits).
         If None, use variations from nominal histogram
+    recovar (list of str): reco variables that correspond to the gen axes. If the reco
+        channel is fitted in more variables than these, all of its variables are used,
+        without a signal region selection
+    gen_datagroups (Datagroups): the datagroups of the masked gen channel, if `datagroups`
+        is the one of the reco channel, for further reco channels with events of the same
+        gen-level process (in-situ efficiency fail categories). By default `datagroups`
+        is the one of the gen channel itself
     """
 
     nominalName = source[0]
@@ -665,6 +683,30 @@ def add_explicit_BinByBinStat(
 
     proc = procs_to_add[0]
 
+    if gen_datagroups is None:
+        gen_datagroups = datagroups
+        source_channel = datagroups.recoChannel
+    else:
+        source_channel = datagroups.channel
+    dest_channel = gen_datagroups.channel
+
+    source_axes = [a.name for a in datagroups.writer.channels[source_channel]["axes"]]
+    hvar = datagroups.groups[proc].hists["syst"]
+    if sorted(source_axes) != sorted(recovar):
+        same_input = gen_datagroups is datagroups
+        if not set(source_axes).issubset(hvar.axes.name) or (
+            same_input and not set(recovar).issubset(source_axes)
+        ):
+            raise NotImplementedError(
+                f"--correlateSignalMCstat needs the reco fit in the variables of the gen "
+                f"fit ({recovar}), the reco channel {source_channel} has {source_axes} "
+                f"and the histogram {histname} has {hvar.axes.name}"
+            )
+        # all bins of the reco channel are used, e.g. all regions of the extended ABCD
+        wmass = False
+    # same order of the bins as in the reco channel
+    recovar = source_axes
+
     # signal region selection
     if wmass:
         action_sel = lambda h, x: histselections.SignalSelectorABCD(h[x]).get_hist(h[x])
@@ -672,31 +714,27 @@ def add_explicit_BinByBinStat(
         action_sel = lambda h, x: h[x]
 
     integration_var = {
-        a: hist.sum for a in datagroups.gen_axes_names
+        a: hist.sum for a in gen_datagroups.gen_axes_names
     }  # integrate out gen axes for bin by bin uncertainties
     integration_var["acceptance"] = hist.sum
 
-    if "_full" in datagroups.channel:
+    if "_full" in dest_channel:
         sel = {"acceptance": hist.sum}
     else:
         sel = {"acceptance": True}
 
-    source_channel = datagroups.channel.replace("_masked", "").replace("_full", "")
-    source_axes = [a.name for a in datagroups.writer.channels[source_channel]["axes"]]
-    if sorted(source_axes) != sorted(recovar):
-        raise NotImplementedError(
-            f"--correlateSignalMCstat needs the reco fit in the variables of the gen "
-            f"fit ({recovar}), the reco channel {source_channel} has {source_axes}"
-        )
+    hvar_acc = action_sel(hvar, sel).project(*recovar, *gen_datagroups.gen_axes_names)
+    hvar_reco = action_sel(hvar, integration_var).project(*recovar)
 
-    hvar = datagroups.groups[proc].hists["syst"]
-    hvar_acc = action_sel(hvar, sel).project(*recovar, *datagroups.gen_axes_names)
-    hvar_reco = action_sel(hvar, integration_var)
+    # the reco channel has no flow bins
+    hvar_acc = hh.disableFlow(hvar_acc, recovar)
+    hvar_reco = hh.disableFlow(hvar_reco, recovar)
 
-    # beta variations a_gi = n_gi * sigma_i / n_i, the shift of gen bin g for a
+    # beta variations a_gi = Cov(N_g, n_i) / sigma_i, the shift of gen bin g for a
     # one-sigma MC-stat fluctuation of reco bin i (the regression of the gen-level
-    # yield on reco bin i, Cov(N_g, n_i) / sigma_i for uniform weights). Reco bins
-    # without signal have no MC-stat parameter, and no variation
+    # yield on reco bin i). Without experimental weights, and for uniform weights, this
+    # is n_gi * sigma_i / n_i. Reco bins without signal have no MC-stat parameter, and
+    # no variation
     values_reco = hvar_reco.values(flow=True)
     rel_unc = np.divide(
         np.sqrt(np.abs(hvar_reco.variances(flow=True))),
@@ -705,16 +743,35 @@ def add_explicit_BinByBinStat(
         where=values_reco != 0,
     )
 
+    # The experimental weights (pileup, efficiencies, ...) of the reco channel are not
+    # part of the histogram with the gen axes. Their spread increases the relative
+    # uncertainty of the reco bin but not its covariance with the gen-level yield, which
+    # dilutes the correlation by the ratio of the relative uncertainties
+    writer = datagroups.writer
+    norm_fit = writer.dict_norm[source_channel][proc].reshape(rel_unc.shape)
+    sumw2_fit = writer.dict_sumw2[source_channel][proc].reshape(rel_unc.shape)
+    dilution = np.divide(
+        np.abs(rel_unc) * norm_fit,
+        np.sqrt(sumw2_fit),
+        out=np.zeros_like(rel_unc),
+        where=(sumw2_fit > 0) & (norm_fit > 0),
+    )
+    rel_unc = rel_unc * np.minimum(dilution, 1.0)
+
     hvar = hh.scaleHist(
-        hvar_acc, rel_unc[..., *[np.newaxis] * len(datagroups.gen_axes_names)]
+        hvar_acc, rel_unc[..., *[np.newaxis] * len(gen_datagroups.gen_axes_names)]
     )
 
-    if hasattr(datagroups, "axes_disable_flow") and len(datagroups.axes_disable_flow):
-        hvar = hh.disableFlow(hvar, datagroups.axes_disable_flow)
-    # disable for for reco axes
-    hvar = hh.disableFlow(
-        hvar, [n for n in hvar.axes.name if n not in datagroups.gen_axes_names]
-    )
+    if gen_datagroups is not datagroups:
+        # the gen channel is normalised to the cross section, the reco one to the yields
+        hvar = hh.scaleHist(
+            hvar,
+            gen_datagroups.lumiScale / (datagroups.lumiScale * datagroups.lumi * 1000),
+        )
+
+    axes_disable_flow = getattr(gen_datagroups, "axes_disable_flow", [])
+    if len(axes_disable_flow):
+        hvar = hh.disableFlow(hvar, axes_disable_flow)
 
     # the gen-level process was added with its full variance: the writer subtracts
     # the part these variations carry, sum_i a_gi^2, so that the MC-stat parameter
@@ -723,7 +780,7 @@ def add_explicit_BinByBinStat(
         hvar,
         proc,
         source_channel=source_channel,
-        dest_channel=datagroups.channel,
+        dest_channel=dest_channel,
         subtract_variance=True,
     )
 
@@ -972,6 +1029,31 @@ def get_scalemap(datagroups, axes, gen_level, select={}, rename_axes={}):
     return hScale
 
 
+# Relative size of the numerical step for the cross-section variations, see
+# add_noi_unfolding_variations
+unfolding_noi_step = 1e-6
+
+
+def masked_channel_name(label, index=None, full=False):
+    """Name of the masked channel with the gen-level yields of an unfolding.
+
+    One per boson (label "W" or "Z"), whatever the reco channels it is measured in.
+    With an index the channel is numbered instead, for several measurements of the
+    same boson in one fit."""
+    name = f"ch{label}" if index is None else f"ch{index}"
+    return f"{name}_full_masked" if full else f"{name}_masked"
+
+
+def find_masked_channel(channels, label):
+    """The masked channel of a boson in a fit result, incl. those written before the
+    channels were named after the boson ("ch0_masked" for a fit with one channel)"""
+    names = [masked_channel_name(label), masked_channel_name(label, index=0)]
+    for name in names:
+        if name in channels:
+            return name
+    raise ValueError(f"None of {names} in the fit result, it has {list(channels)}")
+
+
 def add_noi_unfolding_variations(
     datagroups,
     label,
@@ -986,10 +1068,28 @@ def add_noi_unfolding_variations(
     fitresult=None,
     constrained=False,
 ):
+    """One nuisance parameter per gen bin i, that scales the yield of this bin.
+
+    In a reco bin where a fraction f_i of the yield comes from gen bin i, the exact
+    prediction is 1 + sum_i f_i * dr_i. The fit uses exp(sum_i theta_i * lnk_i), and
+    this only has the right slope if lnk_i is proportional to f_i. With a finite
+    variation v it is ln(1 + v * f_i), which is not: the masked channel (f_i = 1) and
+    the reco bins then disagree on the size of the same variation. So the variation is
+    a small numerical step (unfolding_noi_step), and its lnk is scaled up to the
+    requested unit scale_norm * scalemap. The unit is only a choice of coordinates, it
+    does not change the fitted cross sections."""
+    unit = (1 if prior_norm < 0 else prior_norm) * (
+        1 if scale_norm is None else scale_norm
+    )
+    step = unfolding_noi_step
+
+    # the channel's own response, e.g. failHLT_... in the in-situ efficiency categories
+    reco_hist = "nominal" if datagroups.xnorm else datagroups.nominalName
+    response_name = common.hist_name(reco_hist, syst=f"{gen_level}_yieldsUnfolding")
 
     poi_axes_syst = [f"_{n}" for n in poi_axes] if datagroups.xnorm else poi_axes[:]
     noi_args = dict(
-        name=f"nominal_{gen_level}_yieldsUnfolding",
+        name=response_name,
         baseName=f"{label}_",
         group=f"normXsec{label}",
         passToFakes=passSystToFakes,
@@ -998,9 +1098,7 @@ def add_noi_unfolding_variations(
         noConstraint=not constrained,
         noi=True,
         mirror=True,
-        scale=(
-            1 if prior_norm < 0 else prior_norm
-        ),  # histogram represents an (args.priorNormXsec*100)% prior
+        scale=unit / step,
         labelsByAxis=[f"_{p}" if p != poi_axes[0] else p for p in poi_axes],
     )
 
@@ -1012,7 +1110,8 @@ def add_noi_unfolding_variations(
         mapping = "Select"
 
         fitresult, meta = get_fitresult(fitresult, meta=True)
-        results = fitresult["mappings"][mapping]["channels"]["ch0_masked"]
+        channels = fitresult["mappings"][mapping]["channels"]
+        results = channels[find_masked_channel(channels, label)]
 
         scalemap = results[f"hist_postfit_inclusive"].get()
 
@@ -1086,7 +1185,7 @@ def add_noi_unfolding_variations(
             actionArgs=dict(
                 poi_axes=poi_axes,
                 poi_axes_syst=poi_axes_syst,
-                norm=scale_norm,
+                norm=step,
                 h_scale=scalemap,
             ),
         )
@@ -1113,7 +1212,7 @@ def add_noi_unfolding_variations(
 
         datagroups.addSystematic(
             **noi_args,
-            histname=f"nominal_{gen_level}_yieldsUnfolding",
+            histname=response_name,
             systAxesFlow=[n for n in poi_axes if n in poi_axes_flow],
             preOpMap={
                 m.name: make_poi_variations
@@ -1122,7 +1221,7 @@ def add_noi_unfolding_variations(
             },
             preOpArgs=dict(
                 poi_axes=poi_axes,
-                norm=scale_norm,
+                norm=step,
                 h_scale=scalemap,
             ),
         )

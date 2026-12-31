@@ -1061,7 +1061,7 @@ def run_wz_snapshot(args) -> List[str]:
     rnode_vec = ROOT.std.vector("ROOT::RDF::RNode")()
     for df in dfs:
         rnode_vec.push_back(ROOT.RDF.AsRNode(df))
-    ROOT.narf.RunGraphsWithProgressBar(rnode_vec, 1000, interval)
+    ROOT.narf.RunNodesWithProgressBar(rnode_vec, 1000, interval)
     # Touch each Snapshot handle so any lazy book-keeping is flushed.
     for h in snapshot_handles:
         h.GetValue()
