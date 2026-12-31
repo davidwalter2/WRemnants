@@ -87,14 +87,20 @@ def test_systematic_endpoints(tmp_path):
             variations()
 
 
-def test_upsilon_build(tmp_path):
-    processes = (*upsilon.PROCESSES, *upsilon.BACKGROUND_NORMS)
+@pytest.mark.parametrize("symmetric", [True, False])
+def test_upsilon_build(tmp_path, symmetric):
+    processes = (
+        upsilon.PROCESSES
+        if symmetric
+        else (*upsilon.PROCESSES, *upsilon.BACKGROUND_NORMS)
+    )
+    down = -0.1 if symmetric else -0.05
     with h5py.File(tmp_path / "barrel_response.hdf5", "w") as src:
         response = _templates(src, processes, np.array([[2.0], [3.0], [4.0]]), 6)
         src.attrs.update(map_sha256="toy", phi_origin_rad=0.0)
         src["detector_cells"] = [[1, 0, 0, 0, 0, 0], [2, 0, 0, 0, 0, 0]]
         src["detector_cell_offsets"] = [0, 2, 6]
-        for side, weight in (("Up", 0.1), ("Down", -0.05)):
+        for side, weight in (("Up", 0.1), ("Down", down)):
             key = "ecalL1Prefire" + side
             src["signal_response_systematics_per_pb/" + key] = response * weight
             for i, state in enumerate(upsilon.STATES):
@@ -109,7 +115,9 @@ def test_upsilon_build(tmp_path):
         assert list(mr["shape"].asstr()[:]) == ["CMS_prefire_ecal"]
         d = mr["derivatives"][:]
         np.testing.assert_allclose(d[:, :, 0] + d[:, :, 1], response[0, 0].T * 2)
-        np.testing.assert_allclose(-d[:, :, 0] + d[:, :, 1], -response[0, 0].T)
+        np.testing.assert_allclose(
+            -d[:, :, 0] + d[:, :, 1], response[0, 0].T * down * 20
+        )
     with h5py.File(tmp_path / "barrel_response.hdf5", "a") as src:
         src["detector_cell_offsets"][1] = 7
     with pytest.raises(ValueError, match="offsets"):

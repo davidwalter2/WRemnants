@@ -67,12 +67,15 @@ def plot_covariance(
     if len(y_labels) > 1:
         order = "|Y| (" + ", ".join(y_labels) + "), then " + order
     ax.set_xlabel(
-        "Resonance and pre-FSR $p_{T}$ bin [GeV]\nWithin each bin: " + order,
+        "Resonance and pre-FSR $p_{T}$ bin [GeV]\nWithin each bin, " + order,
         fontsize=11,
     )
     ax.set_title(f"{quantity} of the unfolded {title}", loc="left", fontsize=17, pad=26)
     selection = f"CMS Work in progress   ·   {meta['rapidity']}"
-    if meta.get("phi_binning") == "fixed_abs_phi_over_pi":
+    if meta.get("phi_binning") in (
+        "fixed_abs_phi_over_pi",
+        "merged_fixed_abs_phi_over_pi",
+    ):
         selection += r"   ·   Folded $|\phi^*|$"
         if meta.get("variable_bins_by_cell"):
             selection += "   ·   Variable angular bins"

@@ -549,6 +549,14 @@ def build(directory):
     writer.book_systematic(
         "lumi", constrained=True, groups=["luminosity", "experiment", "expNoCalib"]
     )
+    # Mixed response products require the two-plane Rabbit format. Only
+    # force paired signal shifts when no other template already requests it.
+    # Encoding one-sided PDFs as pairs adds roundoff to the zero half-sum.
+    all_symmetric = all(
+        np.array_equal(up, -down)
+        for affected in systematics.values()
+        for up, down, _ in affected.values()
+    )
     systematics["lumi"] = {}
     # The flattened response groups cells by exclusive reconstructed category.
     # Give each category its own measured channel and preserve the flat row order.
@@ -576,7 +584,7 @@ def build(directory):
                 shape = lumi * up[block]
                 # Hessian members are single signed directions, all other
                 # endpoints, including the seven-point envelope, retain their asymmetry.
-                if proc in states or not np.array_equal(up, -down):
+                if (all_symmetric and proc in states) or not np.array_equal(up, -down):
                     shape = [shape, lumi * down[block]]
                 writer.add_systematic(
                     shape,
