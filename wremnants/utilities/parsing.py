@@ -859,7 +859,13 @@ def common_parser(analysis_label=""):
                 "massVGen",
                 "helicitySig",
             ],
-            help="Generator level variable",
+            help=(
+                "Generator axes. For W UL, A0 and A4 use ptVGen absYVGen qVGen "
+                "helicitySig with --unfolding --poiAsNoi --unfoldingInclusive "
+                "--unfoldingLevels prefsr."
+                if analysis_label == "w_mass"
+                else "Generator axes"
+            ),
         )
         parser.add_argument(
             "--unfoldingBins",

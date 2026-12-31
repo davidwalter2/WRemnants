@@ -58,6 +58,7 @@ def make_helicity_weight_helper(
     filename=f"{common.data_dir}/angularCoefficients/w_z_helicity_xsecs_theoryAgnosticBinning_scetlib_dyturboCorr_maxFiles_m1.hdf5",
     rebin_ptVgen_edges=None,
     rebin_absYVgen_edges=None,
+    integrate_mass=False,
 ):
 
     with h5py.File(filename, "r") as ff:
@@ -73,6 +74,15 @@ def make_helicity_weight_helper(
     if rebin_absYVgen_edges is not None:
         hist_helicity_xsec_scales = hh.rebinHist(
             hist_helicity_xsec_scales, "absYVgen", rebin_absYVgen_edges
+        )
+    if integrate_mass:
+        # The inclusive W measurement has one set of coefficients per
+        # (pT, |Y|, charge). Include the mass tails before taking ratios.
+        hist_helicity_xsec_scales = hh.addGenericAxis(
+            hist_helicity_xsec_scales[{"massVgen": hist.sum}],
+            hist.axis.Variable([-np.inf, np.inf], name="massVgen", flow=False),
+            idx=0,
+            add_trailing=False,
         )
 
     corrh = helicity_xsec_to_angular_coeffs(hist_helicity_xsec_scales)
@@ -109,7 +119,7 @@ def make_helicity_weight_helper(
     )
 
 
-def make_helper_helicity(axes, nhelicity=6):
+def make_helper_helicity(axes, nhelicity=6, helicity_axis=binning.axis_helicity_multidim):
     """
     Converts axes into tensor axes expanded by the helicity tensor
     """
@@ -121,7 +131,7 @@ def make_helper_helicity(axes, nhelicity=6):
         logger.warning(
             f"An error occurred while trying to create a helicity tensor helper: {e}"
         )
-    tensor_axes = [binning.axis_helicity_multidim, *axes]
+    tensor_axes = [helicity_axis, *axes]
     return helper, tensor_axes
 
 

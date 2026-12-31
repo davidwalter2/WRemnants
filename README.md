@@ -171,6 +171,42 @@ Print impacts without plotting (no need to specify output folder)
 python w_mass_13TeV/makeImpactsOnMW.py fitresults_123456789.root --scaleToMeV --showTotal --justPrint
 ```
 
+### Full-phase-space W helicity unfolding
+
+Set `histdir` and `carddir` to separate output directories for this measurement.
+The usual lepton-level unfolding keeps its existing defaults.
+
+```bash
+python scripts/histmakers/mw_with_mu_eta_pt.py -o "$histdir" --forceDefaultName \
+    --unfolding --poiAsNoi --unfoldingInclusive --unfoldingLevels prefsr \
+    --unfoldingAxes ptVGen absYVGen qVGen helicitySig
+
+python scripts/tests/check_w_helicity_unfolding.py "$histdir/mw_with_mu_eta_pt.hdf5"
+
+python scripts/rabbit/setupRabbit.py -i "$histdir/mw_with_mu_eta_pt.hdf5" -o "$carddir" \
+    --analysisMode unfolding --poiAsNoi --unfoldingLevel prefsr \
+    --genAxes ptVGen-absYVGen-qVGen-helicitySig --fitvar eta-pt-charge-mt-relIso \
+    --allowNegativeExpectation --systematicType normal --scaleNormXsecHistYields 0.05
+```
+
+The W truth edges are `[0, 6, 12, 20, 28, 44, inf]` GeV in transverse momentum
+and `[0, 0.5, 1.5, 2.5, inf]` in absolute rapidity. Both final bins are ordinary
+signal bins. The W `prefsr` channel already covers the full phase space.
+For each charge, `helicitySig` labels `[-1, 0, 4]` correspond to
+$\sigma_{\rm UL}$, $\sigma_{\rm UL} A_0$ and $\sigma_{\rm UL} A_4$.
+The other angular coefficients stay fixed relative to UL. Use Rabbit's
+`AngularCoefficients` mapping to obtain $A_0$ and $A_4$. When combining bins,
+sum each cross section before taking the ratios.
+The scalar histmaker `--fitresult` reweighting and the bin-by-bin
+`--correlateSignalMCstat` prescription do not support this helicity response.
+
+For `--unfoldSimultaneousWandZ`, supply the dilepton file and its fit variables
+first and use `--genAxes ptVGen-absYVGen-helicitySig ptVGen-absYVGen-qVGen-helicitySig`.
+The Z signal and the Z background in the W channel retain all nine components.
+For W/Z comparisons, the standard Z grid stores $p_T \geq 44$ GeV in overflow.
+Use `--unfoldingWithFlow` to include it in the masked channel. The Z region
+$|Y| \geq 2.5$ requires extrapolation to full phase space.
+
 ### Theory agnostic analysis
 
 Make histograms (only nominal and mass variations for now, systematics are being developed)

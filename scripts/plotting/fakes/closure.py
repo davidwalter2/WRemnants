@@ -397,7 +397,48 @@ if __name__ == "__main__":
     parser = parsing.plot_parser()
     parser.add_argument(
         "infile",
-        help="Output file of the analysis stage, containing ND boost histograms",
+        help="Analysis histograms, or a QCD event skim with --qcdStudy",
+    )
+    qcd = parser.add_mutually_exclusive_group()
+    qcd.add_argument(
+        "--qcdStudy",
+        action="store_true",
+        help="Run paired mT and dxy tests on a scripts/studies/qcd_abcd/skim.py output",
+    )
+    qcd.add_argument(
+        "--qcdDifferential",
+        action="store_true",
+        help="Test simple isolation x dxy in charge, eta, pT and reconstructed W bins",
+    )
+    qcd.add_argument(
+        "--qcdBottom",
+        action="store_true",
+        help="Test isolation x dxy closure by selected-muon origin in QCD",
+    )
+    qcd.add_argument(
+        "--qcdParent",
+        action="store_true",
+        help="Compare muon and parent-hadron binning for direct semileptonic b decays",
+    )
+    qcd.add_argument(
+        "--qcdSV",
+        action="store_true",
+        help="Measure isolation correlations with muon secondary-vertex associations",
+    )
+    qcd.add_argument(
+        "--qcdLocal",
+        action="store_true",
+        help="Test local muon ABCD choices and isolation components without an mT axis",
+    )
+    qcd.add_argument(
+        "--qcdDxyScan",
+        metavar="PROMPT_SKIM",
+        help="Scan the isolation × dxy ABCD boundary against a matched W skim",
+    )
+    qcd.add_argument(
+        "--qcdEight",
+        action="store_true",
+        help="Validate the two-component isolation, displacement and track kink model",
     )
     parser.add_argument(
         "-n",
@@ -446,13 +487,7 @@ if __name__ == "__main__":
         action="store_true",
         help="Rebin before the selection operation (e.g. before fake rate computation), default if after",
     )
-    parser.add_argument(
-        "--rrange",
-        type=float,
-        nargs=2,
-        default=[0.25, 1.75],
-        help="y range for ratio plot",
-    )
+    parser.set_defaults(rrange=[0.25, 1.75])
     # x-axis for ABCD method
     parser.add_argument(
         "--xAxisName", type=str, help="Name of x-axis for ABCD method", default="mt"
@@ -520,6 +555,27 @@ if __name__ == "__main__":
     logger = logging.setup_logger(__file__, args.verbose, args.noColorLogger)
 
     outdir = output_tools.make_plot_dir(args.outpath, args.outfolder, eoscp=args.eoscp)
+
+    if any((args.qcdStudy, args.qcdDifferential, args.qcdBottom, args.qcdParent, args.qcdSV, args.qcdLocal, args.qcdDxyScan, args.qcdEight)):
+        if args.qcdEight:
+            from scripts.studies.qcd_abcd.eight import run
+        elif args.qcdDxyScan:
+            from scripts.studies.qcd_abcd.scan import run
+        elif args.qcdLocal:
+            from scripts.studies.qcd_abcd.local import run
+        elif args.qcdSV:
+            from scripts.studies.qcd_abcd.sv import run
+        elif args.qcdParent:
+            from scripts.studies.qcd_abcd.parent import run
+        elif args.qcdBottom:
+            from scripts.studies.qcd_abcd.bottom import run
+        elif args.qcdDifferential:
+            from scripts.studies.qcd_abcd.differential import run
+        else:
+            from scripts.studies.qcd_abcd.report import run
+
+        run(args, outdir)
+        raise SystemExit(0)
 
     groups = Datagroups(args.infile, excludeGroups=None)
 

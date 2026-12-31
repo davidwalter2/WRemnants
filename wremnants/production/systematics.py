@@ -47,6 +47,7 @@ def add_syst_hist(
     nhelicity=6,
     helicity_tensor_name="helicity_moments_tensor",
     storage_type=hist.storage.Double(),
+    helicity_axis=binning.axis_helicity_multidim,
 ):
     """
     Add hist to results list
@@ -55,7 +56,8 @@ def add_syst_hist(
         tensor_name (str): name of tensor defined as column in df (scalar weight or multi dimensional tensor; none for unweighted)
         tensor_axes (list): list of axes corresponding to the tensor
         addhelicity (bool): Add the helicity axis to the histogram
-        nhelicity (int): Take first nhelicity bins of helicity tensor
+        nhelicity (int): Number of components of the input helicity tensor
+        helicity_axis: Labels for those components, including nonconsecutive indices
         helicity_tensor_name (str): tensor column name defined in df used to define helicity axis
           two ways of adding helicity axis
           1) helicity cross sections (or angular coefficients) differential in variables that are insensitive to polarization (e.g. ptvgen, absyvgen, mvgen, qvgen)
@@ -75,7 +77,7 @@ def add_syst_hist(
                         name,
                         axes,
                         [*cols, helicity_tensor_name],
-                        tensor_axes=[binning.axis_helicity_multidim],
+                        tensor_axes=[helicity_axis],
                         storage=storage_type,
                     )
                 )
@@ -90,13 +92,13 @@ def add_syst_hist(
                         name,
                         axes,
                         [*cols, f"{tensor_name}_helicity"],
-                        tensor_axes=[binning.axis_helicity_multidim],
+                        tensor_axes=[helicity_axis],
                         storage=storage_type,
                     )
                 )
         else:
             helper_helicity, tensor_axes_helicity = helicity_utils.make_helper_helicity(
-                tensor_axes, nhelicity
+                tensor_axes, nhelicity, helicity_axis
             )
             df = df.Define(
                 f"{tensor_name}_helicity",
@@ -1004,6 +1006,7 @@ def add_muon_insitu_efficiency_hists(
         f"{probe_collection}_eta0",
         f"{probe_collection}_charge0",
         f"{probe_collection}_tnpUT0",
+        f"{probe_collection}_isPrompt0",
     ]
     tag_cols = (
         []
@@ -1013,6 +1016,7 @@ def add_muon_insitu_efficiency_hists(
             f"{tag_collection}_eta0",
             f"{tag_collection}_charge0",
             f"{tag_collection}_tnpUT0",
+            f"{tag_collection}_isPrompt0",
         ]
     )
     df = df.Define(
@@ -1531,6 +1535,7 @@ def add_theory_hists(
     addhelicity=False,
     nhelicity=6,
     storage_type=hist.storage.Double(),
+    helicity_axis=binning.axis_helicity_multidim,
 ):
     logger.debug(
         f"Make theory histograms for {dataset_name} dataset, histogram {base_name}"
@@ -1575,6 +1580,7 @@ def add_theory_hists(
         propagateToHelicity=propagateToHelicity,
         addhelicity=addhelicity,
         nhelicity=nhelicity,
+        helicity_axis=helicity_axis,
         storage_type=storage_type,
     )
 

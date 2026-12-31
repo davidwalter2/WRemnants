@@ -62,6 +62,7 @@ def make_muon_efficiency_helpers_smooth(
     # antitrigger is P(failTrigger|IDIP), SF obtained from trigger SF as (1-SF*effMC)/(1-effMC), similarly to antiiso
     trigEff_types=["trigger", "antitrigger"],
     isoEff_types=["iso", "isonotrig", "antiiso", "isoantitrig"],
+    nominal_only=False,
 ):
 
     logger.debug("Make efficiency helper smooth")
@@ -113,7 +114,7 @@ def make_muon_efficiency_helpers_smooth(
     axis_eff_type_2D = hist.axis.StrCategory(eff_types_2D, name="eff_types_2D_etapt")
     axis_eff_type_3D = hist.axis.StrCategory(eff_types_3D, name="eff_types_3D_etaptut")
 
-    effSyst_decorrEtaEdges = [round(-2.4 + 0.1 * i, 1) for i in range(49)]
+    effSyst_decorrEtaEdges = [-2.4] if nominal_only else [round(-2.4 + 0.1 * i, 1) for i in range(49)]
     Nsyst = 1 + (
         len(effSyst_decorrEtaEdges) - 1
     )  # 1 inclusive variation + all decorrelated bins
@@ -498,6 +499,9 @@ def make_muon_efficiency_helpers_smooth(
             syst_muon_vars.append("passTrigger0")
     helper.muon_vars = syst_muon_vars
     helper_syst.muon_vars = syst_muon_vars
+    if nominal_only:
+        fin.Close()
+        return helper, None, {}
 
     ##############
     ## now the EFFSTAT

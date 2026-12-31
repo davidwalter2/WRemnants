@@ -242,6 +242,12 @@ axis_helicity = hist.axis.Integer(
 axis_helicity_multidim = hist.axis.Integer(
     -1, 8, name="helicitySig", overflow=False, underflow=False
 )
+# Keep the physical indices of UL, A0 and A4 even on the compact W tensor.
+axis_w_helicity = hist.axis.IntCategory([-1, 0, 4], name="helicitySig", overflow=False)
+w_helicity_edges = {
+    "ptVGen": [0, 6, 12, 20, 28, 44, np.inf],
+    "absYVGen": [0, 0.5, 1.5, 2.5, np.inf],
+}
 
 # run edges chosen to separate eras (era F post VFP: [278769, 278808], era G [278820, 280385], era F [281613, 284044])
 run_edges = np.array(
@@ -406,7 +412,8 @@ def get_unfolding_dilepton_axes(
     edges_override=None,
 ):
     """
-    construct axes, columns, and selections for differential Z dilepton measurement from correponding reco edges. Currently supported: pT(Z), |yZ|
+    Build boson-level unfolding axes, columns and selections. Use the dilepton
+    reco edges by default or supply explicit generator edges for W or Z.
 
     gen_vars (list of str): names of gen axes to be constructed
     reco_edges (dict of lists): the key is the corresponding reco axis name and the values the edges
@@ -439,7 +446,10 @@ def get_unfolding_dilepton_axes(
 
             axes.append(
                 hist.axis.Variable(
-                    edges, name="ptVGen", underflow=False, overflow=True
+                    edges,
+                    name="ptVGen",
+                    underflow=False,
+                    overflow=bool(np.isfinite(edges[-1])),
                 ),
             )
         elif v == "absYVGen":
@@ -456,10 +466,11 @@ def get_unfolding_dilepton_axes(
                     abs_edges,
                     name="absYVGen",
                     underflow=False,
-                    overflow=flow_y,
+                    overflow=flow_y and bool(np.isfinite(abs_edges[-1])),
                 ),
             )
-            selections.append(f"{gen_level}V_absY < {abs_edges[-1]}")
+            if np.isfinite(abs_edges[-1]):
+                selections.append(f"{gen_level}V_absY < {abs_edges[-1]}")
         elif v in ["qVGen"]:
             axes.append(
                 hist.axis.Regular(

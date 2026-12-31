@@ -188,12 +188,15 @@ def add_xnorm_histograms(
     base_name="xnorm",
     add_helicity_axis=False,
     selection=None,
+    w_helicity=False,
 ):
     """Fill a gen-level (xnorm) total and its theory systematics.
 
     ``selection`` (optional) is applied after the weight definitions, and the
     returned node is the weighted but unselected one, so that a second gen total
     with a different selection can reuse the same weight definitions.
+    Use ``w_helicity`` for the compact W (UL, A0, A4) tensor, or
+    ``add_helicity_axis`` for the complete nine-component tensor.
     """
     # add histograms before any selection
     df_xnorm = df
@@ -220,10 +223,15 @@ def add_xnorm_histograms(
     xnorm_axes = [axis_xnorm, *unfolding_axes]
     xnorm_cols = ["xnorm", *unfolding_cols]
 
+    add_helicity_axis = add_helicity_axis or w_helicity
+    helicity_axis = (
+        binning.axis_w_helicity if w_helicity else binning.axis_helicity_multidim
+    )
     if add_helicity_axis:
+        moment_function = "wHelicityMoments" if w_helicity else "csAngularMoments"
         df_xnorm = df_xnorm.Define(
             "helicity_moments_tensor",
-            "wrem::csAngularMoments(csSineCosThetaPhigen)",
+            f"wrem::{moment_function}(csSineCosThetaPhigen)",
         )
 
         results.append(
@@ -231,7 +239,7 @@ def add_xnorm_histograms(
                 base_name,
                 xnorm_axes,
                 [*xnorm_cols, "helicity_moments_tensor", "nominal_weight"],
-                tensor_axes=[binning.axis_helicity_multidim],
+                tensor_axes=[helicity_axis],
                 storage=hist.storage.Weight(),
             )
         )
@@ -251,7 +259,8 @@ def add_xnorm_histograms(
         xnorm_cols,
         base_name=base_name,
         addhelicity=add_helicity_axis,
-        nhelicity=9,
+        nhelicity=helicity_axis.size,
+        helicity_axis=helicity_axis,
     )
 
     return df_weighted

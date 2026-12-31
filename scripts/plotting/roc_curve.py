@@ -53,11 +53,29 @@ if __name__ == "__main__":
     parser.add_argument(
         "--logy", action="store_true", help="Enable log scale for y axis"
     )
+    skims = parser.add_mutually_exclusive_group()
+    skims.add_argument(
+        "--promptSkim",
+        help="Use the local-muon ROC study with this W skim and a QCD skim as infile",
+    )
+    skims.add_argument(
+        "--mesonSkim",
+        help="Compare pion and kaon decays from the QCD infile with this prompt W skim",
+    )
 
     args = parser.parse_args()
     logger = logging.setup_logger(__file__, args.verbose, args.noColorLogger)
 
     outdir = output_tools.make_plot_dir(args.outpath, args.outfolder, eoscp=args.eoscp)
+
+    if args.promptSkim or args.mesonSkim:
+        if args.mesonSkim:
+            from scripts.studies.qcd_abcd.mesons import run
+        else:
+            from scripts.studies.qcd_abcd.roc import run
+
+        run(args, outdir)
+        raise SystemExit(0)
 
     colors = mpl.colormaps["tab10"]
 

@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import hist
 from matplotlib import colormaps
 
@@ -105,6 +107,21 @@ parser.add_argument(
         "WtoNMu_50",
     ],
 )
+parser.add_argument(
+    "--overlayExcludeProcs",
+    nargs="+",
+    help="Overlay a second total prediction excluding these groups or components. "
+    "Recompute data-driven backgrounds with the same exclusions.",
+)
+parser.add_argument("--overlayLabel", help="Legend label for --overlayExcludeProcs")
+parser.add_argument(
+    "--hideProcs",
+    nargs="+",
+    default=[],
+    help="Hide exact group or MC dataset names from the stack and overlays, "
+    "keeping their contributions to the data-driven nonprompt subtraction.",
+)
+parser.add_argument("--extraText", action="append", default=[], help="Extra selection label")
 parser.add_argument("--noData", action="store_true", help="Don't plot data")
 parser.add_argument("--noFill", action="store_true", help="Don't fill")
 parser.add_argument("--noStack", action="store_true", help="Don't stack")
@@ -247,6 +264,14 @@ parser.add_argument(
     help="Set this label for the x axis (Latex format supported), otherwise it is inferred from the plotted axis.",
     default=None,
 )
+parser.add_argument(
+    "--customYlabel",
+    help="Set the y-axis label, e.g. when plotting a precomputed efficiency.",
+)
+parser.add_argument(
+    "--binLabels", nargs="+", metavar="LABEL",
+    help="Label the centers of the visible regular bins on the x axis.",
+)
 
 subparsers = parser.add_subparsers(dest="variation")
 variation = subparsers.add_parser(
@@ -327,26 +352,6 @@ if addVariation and (args.selectAxis or args.selectEntries):
 
 outdir = output_tools.make_plot_dir(args.outpath, args.outfolder, eoscp=args.eoscp)
 logger.debug(f"args.procFilters: {args.procFilters}")
-groups = Datagroups(
-    args.infile,
-    filterGroups=args.procFilters,
-    excludeGroups=args.excludeProcs,
-    splitGroups=args.fineGroups,
-)
-
-if not args.fineGroups:
-    if groups.mode in styles.process_supergroups:
-        for new_name, old_groups in styles.process_supergroups[groups.mode].items():
-            groups.mergeGroups(old_groups, new_name)
-    else:
-        logger.warning(
-            f"No supergroups found for input file with mode {groups.mode}, proceed without merging groups"
-        )
-
-# There is probably a better way to do this but I don't want to deal with it
-datasets = groups.getNames()
-logger.info(f"Will plot datasets {datasets}")
-
 select = (
     {}
     if args.channel == "all"
@@ -379,17 +384,6 @@ if len(args.presel):
         else:
             logger.info(f"Integrating boolean {ps} axis")
             presel[ps] = s[:: hist.sum]
-    groups.setGlobalAction(lambda h: h[presel])
-
-if args.axlim or args.rebin or args.absval:
-    logger.info("Rebin")
-    groups.set_rebin_action(
-        args.hists[0].split("-"),
-        args.axlim,
-        args.rebin,
-        args.absval,
-        args.rebinBeforeSelection,
-    )
 
 if args.selection == "none":
     applySelection = False
@@ -433,43 +427,121 @@ elif args.selection:
 else:
     applySelection = True
 
-groups.fakerate_axes = args.fakerateAxes
-histselector_kwargs = dict(
-    fakeTransferAxis=(
-        args.fakeTransferAxis if args.fakeTransferAxis in args.fakerateAxes else ""
-    ),
-    fakeTransferCorrFileName=args.fakeTransferCorrFileName,
-    histAxesRemovedBeforeFakes=[str(x.split("=")[0]) for x in args.presel],
-)
-if applySelection:
-    groups.set_histselectors(
-        datasets,
-        args.baseName,
-        smoothing_mode=args.fakeSmoothingMode,
-        smoothingOrderSpectrum=args.fakeSmoothingOrder,
-        smoothingPolynomialSpectrum=args.fakeSmoothingPolynomial,
-        integrate_x=all("mt" not in x.split("-") for x in args.hists),
-        mode=args.fakeEstimation,
-        forceGlobalScaleFakes=args.forceGlobalScaleFakes,
-        mcCorr=args.fakeMCCorr,
-        **histselector_kwargs,
+
+def hide_processes(groups, check_names):
+    # The fake group already holds its own list of prompt members. Keep that
+    # list intact for both the nominal and the alternative sideband estimates.
+    hidden = set(args.hideProcs)
+    if not hidden:
+        return
+    matched = set()
+    for name, group in list(groups.groups.items()):
+        if name == groups.dataName:
+            continue
+        if name in hidden:
+            matched.add(name)
+            groups.deleteGroup(name)
+        elif name != groups.fakeName:
+            drop = [m for m in group.members if m.name in hidden]
+            if drop:
+                matched.update(m.name for m in drop)
+                group.deleteMembers(drop)
+                if not group.members:
+                    groups.deleteGroup(name)
+    if check_names and hidden - matched:
+        raise ValueError(f"Unmatched --hideProcs entries: {sorted(hidden - matched)}")
+
+
+def load_prediction(excluded, *, overlay=False):
+    # Exclude components before constructing the nonprompt group. Each
+    # prediction needs its own nominal sideband contents and variances.
+    groups = Datagroups(
+        args.infile,
+        filterGroups=args.procFilters,
+        excludeGroups=excluded,
+        splitGroups=args.fineGroups,
     )
 
-if not args.nominalRef:
-    nominalName = args.baseName.rsplit("_", 1)[0]
-    groups.setNominalName(nominalName)
-    groups.loadHistsForDatagroups(
-        args.baseName, syst="", procsToRead=datasets, applySelection=applySelection
+    # Dilepton fit groups omit multijet simulation. Include its framework group
+    # when requested for a control plot, using the same exclusion option as for W.
+    if (groups.mode in ("z_dilepton", "z_wlike") and "QCD" not in excluded
+            and (args.procFilters is None or "QCD" in args.procFilters)):
+        multijet = groups.get_members_from_results(startswith="QCD")
+        if multijet:
+            groups.addGroup("QCD", members=multijet)
+
+    if not args.fineGroups:
+        if groups.mode in styles.process_supergroups:
+            for new_name, old_groups in styles.process_supergroups[groups.mode].items():
+                groups.mergeGroups(old_groups, new_name)
+        else:
+            logger.warning(
+                f"No supergroups found for input file with mode {groups.mode}, proceed without merging groups"
+            )
+
+    hide_processes(groups, check_names=not overlay)
+    datasets = groups.getNames()
+    logger.info(f"Will plot datasets {datasets}")
+
+    if args.presel:
+        groups.setGlobalAction(lambda h: h[presel])
+
+    if args.axlim or args.rebin or args.absval:
+        logger.info("Rebin")
+        groups.set_rebin_action(
+            args.hists[0].split("-"),
+            args.axlim,
+            args.rebin,
+            args.absval,
+            args.rebinBeforeSelection,
+        )
+
+    groups.fakerate_axes = args.fakerateAxes
+    histselector_kwargs = dict(
+        fakeTransferAxis=(
+            args.fakeTransferAxis if args.fakeTransferAxis in args.fakerateAxes else ""
+        ),
+        fakeTransferCorrFileName=args.fakeTransferCorrFileName,
+        histAxesRemovedBeforeFakes=[str(x.split("=")[0]) for x in args.presel],
     )
-else:
-    nominalName = args.nominalRef
-    groups.setNominalName(nominalName)
-    groups.loadHistsForDatagroups(
-        nominalName,
-        syst=args.baseName,
-        procsToRead=datasets,
-        applySelection=applySelection,
-    )
+    if applySelection:
+        groups.set_histselectors(
+            datasets,
+            args.baseName,
+            smoothing_mode=args.fakeSmoothingMode,
+            smoothingOrderSpectrum=args.fakeSmoothingOrder,
+            smoothingPolynomialSpectrum=args.fakeSmoothingPolynomial,
+            integrate_x=all("mt" not in x.split("-") for x in args.hists),
+            mode=args.fakeEstimation,
+            forceGlobalScaleFakes=args.forceGlobalScaleFakes,
+            mcCorr=args.fakeMCCorr,
+            **histselector_kwargs,
+        )
+
+    if not args.nominalRef:
+        nominalName = args.baseName.rsplit("_", 1)[0]
+        groups.setNominalName(nominalName)
+        groups.loadHistsForDatagroups(
+            args.baseName, syst="", procsToRead=datasets, applySelection=applySelection
+        )
+    else:
+        nominalName = args.nominalRef
+        groups.setNominalName(nominalName)
+        groups.loadHistsForDatagroups(
+            nominalName,
+            syst=args.baseName,
+            procsToRead=datasets,
+            applySelection=applySelection,
+        )
+
+    return groups, datasets, nominalName
+
+
+groups, datasets, nominalName = load_prediction(args.excludeProcs)
+if "Quarkonia" in groups.groups:
+    onia = groups.groups["Quarkonia"]
+    if onia.members and all(m.name.startswith("Upsilon") for m in onia.members):
+        onia.label = r"$\Upsilon$"
 
 exclude = ["Data"]
 unstack = exclude[:]
@@ -549,6 +621,21 @@ if addVariation:
         exclude.append(varname)
         unstack.append(varname)
 
+if args.overlayExcludeProcs:
+    alternative, names, _ = load_prediction(args.excludeProcs + args.overlayExcludeProcs, overlay=True)
+    key = "ExcludedPrediction"
+    alternative.addSummedProc(
+        args.baseName,
+        name=args.baseName,
+        rename=key,
+        label=args.overlayLabel or "Without " + ", ".join(args.overlayExcludeProcs),
+        color="navy",
+        procsToRead=names,
+    )
+    groups.groups[key] = alternative.groups[key]
+    exclude.append(key)
+    unstack.append(key)
+
 groups.sortByYields(args.baseName, nominalName=nominalName)
 
 if args.stackOrder:
@@ -588,6 +675,9 @@ if args.channel != "all":
     text_pieces.append(
         r"$\mathit{q}^\mu$ = " + ("+1" if args.channel == "plus" else "-1")
     )
+
+
+text_pieces.extend(args.extraText)
 
 
 def collapseSyst(h):
@@ -676,7 +766,7 @@ for h in args.hists:
         action=action,
         unstacked=unstack,
         xlabel=xlabel,
-        ylabel=ylabel,
+        ylabel=args.customYlabel if args.customYlabel is not None else ylabel,
         rrange=args.rrange,
         binwnorm=binwnorm,
         lumi=groups.lumi,
@@ -714,6 +804,15 @@ for h in args.hists:
         subplotsizes=args.subplotSizes,
         x_vertLines_edges=args.vertLineEdges,
     )
+    if args.binLabels:
+        reference = action(histInfo[prednames[0]].hists[args.baseName])
+        xmin, xmax = fig.axes[-1].get_xlim()
+        centers = [x for x in reference.axes[0].centers if xmin <= x <= xmax]
+        if len(centers) != len(args.binLabels):
+            raise ValueError(f"Expected {len(centers)} labels for the visible regular bins")
+        for panel in fig.axes[:-1]:
+            panel.set_xticks(centers, labels=[""] * len(centers))
+        fig.axes[-1].set_xticks(centers, labels=args.binLabels)
 
     to_join = [f"{h.replace('-','_')}"]
     if "varName" in args and args.varName:
@@ -745,12 +844,20 @@ for h in args.hists:
     unstacked_yields = groups.make_yields_df(
         args.baseName, unstack, norm_proc="Data", action=base_action
     )
-    output_tools.write_index_and_log(
+    comparison = {}
+    if args.overlayExcludeProcs:
+        comparison["Overlay bin yields before display scaling"] = {
+            name: action(histInfo[name].hists[args.baseName]).values().tolist()
+            for name in prednames + unstack
+        }
+    output_tools.write_logfile(
         outdir,
         outfile,
-        analysis_meta_info={
+        wd=Path(__file__).resolve().parent,
+        meta_info={
             "Stacked processes": stack_yields,
             "Unstacked processes": unstacked_yields,
+            **comparison,
             "AnalysisOutput": groups.getMetaInfo(),
         },
         args=args,

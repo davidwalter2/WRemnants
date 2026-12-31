@@ -614,7 +614,7 @@ def define_theory_weights_and_corrs(
         elif df.HasColumn("MEParamWeightAltSet3"):
             # MiNNLO largeptscales variation: scales ~ pT_V instead of ~ m_V at large pT_V
             logger.info(f"Reweight {dataset_name} with the largeptscales weight")
-            df = df.Define("extra_weight", "MEParamWeightAltSet3.at(0)")
+            df = df.Define("large_pt_scales_weight", "MEParamWeightAltSet3.at(0)")
         else:
             logger.info(f"No largeptscales weight for {dataset_name}, not reweighted")
     df = define_nominal_weight(df)
@@ -649,19 +649,14 @@ def build_weight_expr(df, exclude_weights=[]):
         else:
             found_weights.append(weight)
 
-    if "extra_weight" in valid_cols:
-        logger.info("Adding additional weight '{extra_weight}'")
-        found_weights.append("extra_weight")
-
-    if "central_weight" in valid_cols:
-        logger.info("Adding additional central weight 'central_weight'")
-        found_weights.append("central_weight")
-
-    if (
-        "dy_vacuum_polarization_weight" in valid_cols
-        and "dy_vacuum_polarization_weight" not in exclude_weights
+    for weight in (
+        "extra_weight",
+        "central_weight",
+        "large_pt_scales_weight",
+        "dy_vacuum_polarization_weight",
     ):
-        found_weights.append("dy_vacuum_polarization_weight")
+        if weight in valid_cols and weight not in exclude_weights:
+            found_weights.append(weight)
 
     if (
         "lepton_mass_threshold_weight" in valid_cols

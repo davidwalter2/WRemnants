@@ -42,6 +42,25 @@ scalarmultiplyHelWeightTensor(
   return wt * helTensor;
 }
 
+// Compact W unfolding tensor. The moment estimators apply to the full
+// generator phase space, while the normalized angular terms apply at reco.
+using w_helicity_tensor = Eigen::TensorFixedSize<double, Eigen::Sizes<3>>;
+
+inline w_helicity_tensor wHelicityMoments(const CSVars &csvars) {
+  const auto moments = csAngularMoments(csvars);
+  w_helicity_tensor result;
+  result.setValues({moments(0), moments(1), moments(5)});
+  return result;
+}
+
+inline w_helicity_tensor wHelicityWeights(const helicity_tensor &fractions) {
+  // Vary sigma_UL, sigma_UL*A0 and sigma_UL*A4 independently. Holding
+  // the other Ai fixed makes their contributions scale with sigma_UL.
+  w_helicity_tensor result;
+  result.setValues({1. - fractions(1) - fractions(5), fractions(1), fractions(5)});
+  return result;
+}
+
 template <typename T>
 class WeightByHelicityHelper : public TensorCorrectionsHelper<T> {
   using base_t = TensorCorrectionsHelper<T>;

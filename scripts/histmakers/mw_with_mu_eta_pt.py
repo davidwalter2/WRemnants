@@ -16,6 +16,7 @@ import ROOT
 import narf
 from wremnants.production import (
     generator_level_definitions,
+    helicity_utils,
     mcstat_folds,
     muon_calibration,
     muon_efficiencies_binned,
@@ -59,6 +60,21 @@ parser.add_argument(
     "--makeMCefficiency",
     action="store_true",
     help="Save yields vs eta-pt-ut-passMT-passIso-passTrigger to derive 3D efficiencies for MC isolation and trigger (can run also with --onlyMainHistograms)",
+)
+parser.add_argument(
+    "--lowMassMuonRecoStudy",
+    action="store_true",
+    help="Store selected low-mass DY muon reconstruction diagnostics in all six ABCD regions",
+)
+parser.add_argument(
+    "--lowMassMuonRecoSnapshot",
+    default="",
+    help="Optional selected-event ROOT snapshot for the low-mass muon reconstruction study",
+)
+parser.add_argument(
+    "--lowMassMuonRecoSnapshotFilter",
+    default="",
+    help="Optional event filter applied only to the reconstruction-study snapshot",
 )
 parser.add_argument(
     "--stitchingHists",
@@ -151,6 +167,11 @@ low_mass_dimuon.add_argument(
     help="Select only events with a companion that satisfies the low mass dimuon veto",
 )
 parser.add_argument(
+    "--qcdDimuonSources",
+    action="store_true",
+    help="With --invertLowMassDimuonVeto, split QCD mll by generator dimuon parent for overlap removal",
+)
+parser.add_argument(
     "--lowMassDimuonSameSign",
     action="store_true",
     help="With --invertLowMassDimuonVeto, require a same-sign companion instead of opposite-sign",
@@ -238,6 +259,23 @@ parser.add_argument(
 )
 
 args = parser.parse_args()
+
+unfold_w_helicity = args.unfolding and "helicitySig" in args.unfoldingAxes
+if unfold_w_helicity:
+    if not (
+        args.poiAsNoi
+        and args.unfoldingInclusive
+        and args.unfoldingLevels == ["prefsr"]
+        and sorted(args.unfoldingAxes) == ["absYVGen", "helicitySig", "ptVGen", "qVGen"]
+    ):
+        parser.error(
+            "W helicity unfolding requires --poiAsNoi --unfoldingInclusive "
+            "--unfoldingLevels prefsr --unfoldingAxes ptVGen absYVGen qVGen helicitySig"
+        )
+    if args.fitresult:
+        parser.error("--fitresult reweighting does not support W helicity templates")
+    if args.theoryAgnostic and args.theoryAgnosticPolVar and args.theoryAgnosticSplitOOA:
+        parser.error("--theoryAgnosticSplitOOA removes part of the inclusive W signal")
 
 if args.recoilQtMax is not None and args.recoilQtMax <= 0:
     args.recoilQtMax = None
@@ -491,7 +529,28 @@ if args.makeInsituEffMC:
 # sum those groups up in post processing
 groups_to_aggregate = args.aggregateGroups
 
-if args.unfolding:
+if unfold_w_helicity:
+    # The last pT and rapidity bins are ordinary open-ended bins. In
+    # particular |Y| >= 2.5 is part of the signal in this measurement.
+    w_axes, w_cols, _ = binning.get_unfolding_dilepton_axes(
+        args.unfoldingAxes,
+        {},
+        "prefsr",
+        add_out_of_acceptance_axis=True,
+        edges_override=binning.w_helicity_edges,
+    )
+    unfolding_axes = {"prefsr": w_axes}
+    unfolding_cols = {"prefsr": w_cols}
+    if not args.xnormOnly:
+        # The correction histogram uses native overflow for the open bins.
+        w_helicity_helper = helicity_utils.make_helicity_weight_helper(
+            is_z=False,
+            filename=f"{common.data_dir}/angularCoefficients/w_z_helicity_xsecs.hdf5",
+            rebin_ptVgen_edges=np.array(binning.w_helicity_edges["ptVGen"][:-1]),
+            rebin_absYVgen_edges=np.array(binning.w_helicity_edges["absYVGen"][:-1]),
+            integrate_mass=True,
+        )
+elif args.unfolding:
     # first and last pT bins are merged into under and overflow
     template_wpt = (template_maxpt - template_minpt) / args.unfoldingBins[1]
     min_pt_unfolding = template_minpt + template_wpt
@@ -523,7 +582,8 @@ if args.unfolding:
                 )
                 break
 
-    # for simultaneous W and Z unfolding, only implemented for ptll-yll
+if args.unfolding:
+    # Z templates for simultaneous unfolding in the single-muon channel
     if args.unfoldingInclusive:
         cutsmap = {"fiducial": "masswindow"}
     else:
@@ -1057,6 +1117,8 @@ def build_graph(df, dataset):
                 "abseta_max": template_maxeta,
                 "mtw_min": None if args.noMtGenCut else args.mtCut,
             }
+            if unfold_w_helicity:
+                cutsmap = {"fiducial": "inclusive"}
             if hasattr(dataset, "out_of_acceptance"):
                 df = unfolding_tools.select_fiducial_space(
                     df,
@@ -1104,6 +1166,7 @@ def build_graph(df, dataset):
                             if c != f"{level}_acceptance"
                         ],
                         base_name=f"{level}_full",
+                        w_helicity=unfold_w_helicity,
                     )
 
                     if args.poiAsNoi:
@@ -1125,6 +1188,7 @@ def build_graph(df, dataset):
                             if c != f"{level}_acceptance"
                         ],
                         base_name=level,
+                        w_helicity=unfold_w_helicity,
                     )
                     if not args.poiAsNoi:
                         axes = [*nominal_axes, *unfolding_axes[level]]
@@ -1848,6 +1912,13 @@ def build_graph(df, dataset):
             )
             weight_expr += "*weight_pixel_multiplicity"
 
+        # Prompt-muon flag (NanoAOD Muon_genPartFlav: 1 = prompt, 15 = from
+        # prompt tau) so nonprompt muons do not receive in-situ prompt SFs.
+        df = df.Define(
+            "goodMuons_isPrompt0",
+            "(Muon_genPartFlav[goodMuons][0] == 1) || (Muon_genPartFlav[goodMuons][0] == 15)",
+        )
+
         # Iterative in-situ SF (iteration >= 1): fold the post-fit central reweight
         # W(theta_central) into the experimental weight here -- like the reco/tracking
         # SF above -- so it is part of nominal_weight BEFORE
@@ -1869,6 +1940,7 @@ def build_graph(df, dataset):
                     "goodMuons_eta0",
                     "goodMuons_charge0",
                     "goodMuons_tnpUT0",
+                    "goodMuons_isPrompt0",
                     "insituW_cat",
                 ],
             )
@@ -2625,6 +2697,35 @@ def build_graph(df, dataset):
                     logger.debug(
                         f"Creating special histogram '{noiAsPoiHistName}' for unfolding to treat POIs as NOIs"
                     )
+                    if unfold_w_helicity:
+                        df_hel = df.Define(
+                            "w_unfolding_fractions",
+                            w_helicity_helper,
+                            [
+                                "massVgen",
+                                "absYVgen",
+                                "ptVgen",
+                                "chargeVgen",
+                                "csSineCosThetaPhigen",
+                            ],
+                        ).Define(
+                            "w_unfolding_weights",
+                            "wrem::wHelicityWeights(w_unfolding_fractions)",
+                        )
+                        results.append(
+                            df_hel.HistoBoost(
+                                noiAsPoiHistName,
+                                [*axes, *unfolding_axes[level]],
+                                [
+                                    *cols,
+                                    *unfolding_cols[level],
+                                    "w_unfolding_weights",
+                                    "nominal_weight",
+                                ],
+                                tensor_axes=[binning.axis_w_helicity],
+                            )
+                        )
+                        continue
                     results.append(
                         df.HistoBoost(
                             noiAsPoiHistName,
@@ -2814,7 +2915,15 @@ def build_graph(df, dataset):
             )
         nominal = df.HistoBoost("nominal", axes, [*cols, "nominal_weight"])
         results.append(nominal)
+        if args.lowMassMuonRecoStudy and dataset.name.startswith("Zmumu2to10_"):
+            from scripts.studies.lowmass_dy_fits import reco_diagnostics
+
+            reco_diagnostics.book_reco_diagnostics(df, results, args)
         if args.invertLowMassDimuonVeto:
+            if isQCDMC and args.qcdDimuonSources:
+                from scripts.studies.quarkonia.qcd_dimuon import book_sources
+
+                book_sources(df, results, axes_lowmass_mll, cols_lowmass_mll)
             results.append(
                 df.HistoBoost(
                     "lowMassDimuonMll",
@@ -2961,12 +3070,16 @@ def build_graph(df, dataset):
         if isTop:
             # the size of the top pt reweighting itself is taken as its uncertainty
             df = df.Define("nominal_weight_noTopPt", "nominal_weight/topPtWeight")
+            df = top_corrections.define_top_theory_weights(df, dataset.name)
             systematics.add_syst_hist(
                 results,
                 df,
                 "nominal_topPtNNLO",
                 axes,
                 [*cols, "nominal_weight_noTopPt"],
+            )
+            top_corrections.add_top_theory_hists(
+                results, df, axes, cols, base_name="nominal"
             )
 
         if (
