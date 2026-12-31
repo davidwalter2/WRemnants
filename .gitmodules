@@ -1,7 +1,7 @@
 [submodule "narf"]
 	path = narf
 	url = https://github.com/davidwalter2/narf.git
-	branch = 261021_dev
+	branch = main
 [submodule "wremnants-data"]
 	path = wremnants-data
 	url = https://gitlab.cern.ch/dwalter/wremnants-data.git
@@ -12,4 +12,4 @@
 [submodule "rabbit"]
 	path = rabbit
 	url = https://github.com/davidwalter2/rabbit.git
-	branch = 261021_dev
+	branch = main
