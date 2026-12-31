@@ -1376,11 +1376,10 @@ def make_parser(parser=None, argv=None):
         default=0,
         help="Write the MC-stat fold templates of the simulated processes, from the "
         "histograms with a fold axis (histmaker --mcStatFolds k), for the "
-        "two-half / k-fold MC-stat de-biasing in rabbit (--mcStatDebias kfold). "
+        "leave-one-out MC-stat de-biasing in rabbit (--mcStatDebias kfold). "
         "Without a value all k folds are written. With a value m (a divisor of k) "
-        "the folds are merged into m folds of k/m consecutive folds each, so fits "
-        "with fewer folds can be made from the same histograms; for even m the "
-        "halves of the de-biased objective stay those of the k folds. The "
+        "the folds are merged into m groups of k/m consecutive folds each. "
+        "This changes the leave-one-out samples and can change the fit. The "
         "systematic variations are written per fold too (split logk), so that "
         "their template noise is de-biased as well. A variation is shared across "
         "the folds if its histograms have no folds, if its folds do not sum to "
@@ -1813,7 +1812,7 @@ def setup(
     datagroups.fit_axes = fitvar
     datagroups.channel = channel
     datagroups.recoChannel = reco_channel
-    # MC-stat fold templates (two-half / k-fold de-biasing in rabbit), not for the
+    # MC-stat fold templates (leave-one-out de-biasing in rabbit), not for the
     # masked gen-level channels
     datagroups.mcStatFolds = 0 if datagroups.xnorm else args.mcStatFolds
     datagroups.mcStatFoldsSharedPatterns = [

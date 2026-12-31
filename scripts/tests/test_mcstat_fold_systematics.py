@@ -4,8 +4,11 @@
 python scripts/tests/test_mcstat_fold_systematics.py
 """
 
+import tempfile
 import unittest
+from pathlib import Path
 
+import h5py
 import hist
 import numpy as np
 
@@ -54,10 +57,19 @@ class MCStatFoldSystematicsTest(unittest.TestCase):
                             symmetrize=mode,
                             fold_axis="mcStatFold" if split else None,
                         )
-                        stored = groups.writer.dict_logkavg_folds["ch0"].get(
-                            "signal", {}
-                        )
-                        self.assertEqual("shape" in stored, expected_split)
+                        # Check the serialized response. The sparse writer
+                        # stores differences from the full variation.
+                        groups.writer.add_data(np.array([100.0, 120.0]), "ch0")
+                        key = "hlogk_folds_delta" if sparse else "hlogk_folds"
+                        with tempfile.TemporaryDirectory() as tmp:
+                            groups.writer.write(tmp, "folds.hdf5")
+                            with h5py.File(Path(tmp) / "folds.hdf5") as card:
+                                self.assertEqual(key in card, expected_split)
+                                if sparse and expected_split:
+                                    idx = card["hmcstat_folded_syst_idx"][0]
+                                    self.assertEqual(
+                                        card["hsysts"].asstr()[idx], "shape"
+                                    )
                         if pair and mode is None:
                             # Sharing must preserve the asymmetric full response.
                             self.assertFalse(groups.writer.symmetric_tensor)

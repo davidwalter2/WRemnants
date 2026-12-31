@@ -1562,7 +1562,7 @@ class Datagroups(object):
         """
         With self.mcStatFolds the MC-stat fold templates of the simulated
         processes are written too (see loadMCStatFoldHistograms), for the
-        two-half / k-fold MC-stat de-biasing in rabbit.
+        leave-one-out MC-stat de-biasing in rabbit.
         """
         if self.writer is None:
             raise RuntimeError("Writer must be defined to add nominal histograms")
@@ -1743,10 +1743,9 @@ class Datagroups(object):
     @staticmethod
     def mergeMCStatFolds(h, nfolds):
         """Merge the k MC-stat folds of `h` into `nfolds` folds, each the sum of
-        k/nfolds consecutive folds. rabbit splits the folds into the halves
-        {0, ..., k/2-1} and {k/2, ..., k-1}, which the merged folds keep for even
-        `nfolds`: the de-biased objective is then the same as with the k folds,
-        only the k-fold averaging (--covMode fisher) and the split meat change."""
+        k/nfolds consecutive folds. The total is unchanged, but each rabbit
+        replica now leaves out a merged group, changing the jackknife objective.
+        """
         name = common.mc_stat_fold_axis_name
         k = h.axes[name].size
         if nfolds < 2 or k % nfolds:
