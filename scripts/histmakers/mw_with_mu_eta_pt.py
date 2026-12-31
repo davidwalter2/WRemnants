@@ -59,6 +59,21 @@ parser.add_argument(
     help="Save yields vs eta-pt-ut-passMT-passIso-passTrigger to derive 3D efficiencies for MC isolation and trigger (can run also with --onlyMainHistograms)",
 )
 parser.add_argument(
+    "--lowMassMuonRecoStudy",
+    action="store_true",
+    help="Store selected low-mass DY muon reconstruction diagnostics in all six ABCD regions",
+)
+parser.add_argument(
+    "--lowMassMuonRecoSnapshot",
+    default="",
+    help="Optional selected-event ROOT snapshot for the low-mass muon reconstruction study",
+)
+parser.add_argument(
+    "--lowMassMuonRecoSnapshotFilter",
+    default="",
+    help="Optional event filter applied only to the reconstruction-study snapshot",
+)
+parser.add_argument(
     "--stitchingHists",
     action="store_true",
     help="For Z samples, store the boson mass (preFSR and LHE) of the selected events vs. the "
@@ -1180,7 +1195,10 @@ def build_graph(df, dataset):
     ########################################################################
     # gen match to bare muons to select only prompt muons from MC processes, but also including tau decays (defined here because needed for veto SF)
     if not dataset.is_data and not isQCDMC and not args.noGenMatchMC:
-        df = generator_level_definitions.define_postfsr_vars(df)
+        # onia samples: the muons of the onium decay are not flagged prompt, match to them as well
+        df = generator_level_definitions.define_postfsr_vars(
+            df, onia_as_prompt=dataset.group == "Quarkonia"
+        )
         df = df.Filter(
             "wrem::hasMatchDR2(goodMuons_eta0,goodMuons_phi0,GenPart_eta[postfsrMuons],GenPart_phi[postfsrMuons],0.09)"
         )
@@ -2278,6 +2296,10 @@ def build_graph(df, dataset):
             )
         nominal = df.HistoBoost("nominal", axes, [*cols, "nominal_weight"])
         results.append(nominal)
+        if args.lowMassMuonRecoStudy and dataset.name.startswith("Zmumu2to10_"):
+            from scripts.studies.lowmass_dy_fits import reco_diagnostics
+
+            reco_diagnostics.book_reco_diagnostics(df, results, args)
         results.append(
             df.HistoBoost(
                 "nominal_weight",

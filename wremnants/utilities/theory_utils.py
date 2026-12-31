@@ -322,6 +322,7 @@ pdfMap_private2026 = {
 }
 
 private2026_pdf_datasets = [
+    "Zmumu0p2to2_2016PostVFP",
     "Zmumu2to10_2016PostVFP",
     "Zmumu2to10DefaultScales_2016PostVFP",
     "Ztautau10to50_2016PostVFP",
@@ -330,6 +331,7 @@ private2026_pdf_datasets = [
 # datasets below the mass range of the QCD theory corrections (m > 10 GeV for the Z): the QCD
 # corrections and their variations are not applied to them, the EW corrections are
 datasets_without_qcd_corr = [
+    "Zmumu0p2to2_2016PostVFP",
     "Zmumu2to10_2016PostVFP",
     "Zmumu2to10DefaultScales_2016PostVFP",
 ]
@@ -337,8 +339,14 @@ datasets_without_qcd_corr = [
 # datasets generated with largeptscales 1 as nominal: their MEParamWeightAltSet3 holds the
 # default scales, so --largePtScales leaves them as they are
 datasets_largeptscales_nominal = [
+    "Zmumu0p2to2_2016PostVFP",
     "Zmumu2to10_2016PostVFP",
 ]
+
+# massless leptons in the matrix element: threshold factor beta (3 - beta^2) / 2 at the LHE mass
+datasets_lepton_mass_threshold = {
+    "Zmumu0p2to2_2016PostVFP": 0.1056583755,
+}
 
 
 def pdf_info_map(dataset, pdfset):

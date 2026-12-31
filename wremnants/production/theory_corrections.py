@@ -497,6 +497,15 @@ def define_theory_weights_and_corrs(
         df = generator_level_definitions.define_ew_vars(df)
 
     df = df.DefinePerSample("theory_weight_truncate", "10.")
+    mass = theory_utils.datasets_lepton_mass_threshold.get(dataset_name)
+    if mass is not None:
+        df = df.Define(
+            "lepton_mass_threshold_weight",
+            f"double r = 4. * {mass} * {mass} / (massVlhe * massVlhe);"
+            "if (r >= 1.) return 0.;"
+            "double beta = std::sqrt(1. - r);"
+            "return 0.5 * beta * (3. - beta * beta);",
+        )
     if (
         helicity_smoothing_helpers
         and "pdf_central" in helicity_smoothing_helpers.keys()
@@ -575,6 +584,9 @@ def build_weight_expr(df, exclude_weights=[]):
     if "central_weight" in valid_cols:
         logger.info("Adding additional central weight 'central_weight'")
         found_weights.append("central_weight")
+
+    if "lepton_mass_threshold_weight" in valid_cols:
+        found_weights.append("lepton_mass_threshold_weight")
 
     weight_expr = "*".join(found_weights)
 

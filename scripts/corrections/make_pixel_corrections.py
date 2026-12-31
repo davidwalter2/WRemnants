@@ -68,8 +68,11 @@ def load_hists(filename, histnames, procs):
 mc_procs = ["Zmumu", "Ztautau"]
 histnames_hits = ["hNValidPixelHitsTrig", "hNValidPixelHitsNonTrig"]
 # the response is that of the generated muons: MC only
+# with the pixel hit histogram of the triggering muons for the pt range of the selection
 histnames_response = (
-    [] if args.noResponse else ["hPixelResponseTrig", "hPixelResponseNonTrig"]
+    []
+    if args.noResponse
+    else ["hPixelResponseTrig", "hPixelResponseNonTrig", "hNValidPixelHitsTrig"]
 )
 
 if args.inputFilePixelHits is None:
@@ -112,10 +115,14 @@ if not args.noResponse:
     for i, h in enumerate(hresp):
         hresponse.view(flow=True)[i] = h.view(flow=True)
 
-    pt_edges = res["hNValidPixelHitsTrig_mc"].axes["pt"].edges
+    # pt range of the selection of the response histograms (may differ from that of the
+    # pixel hit multiplicities, --inputFilePixelHits)
+    pt_edges = mc_hist(hists_response, "hNValidPixelHitsTrig").axes["pt"].edges
+    response_pt_range = (float(pt_edges[0]), float(pt_edges[-1]))
+    logger.info(f"Reconstructed pt range of the response histograms: {response_pt_range}")
     hprob, info = pixel_multiplicity_utils.make_zero_pixel_probability(
         hresponse,
-        pt_range=(pt_edges[0], pt_edges[-1]),
+        pt_range=response_pt_range,
         genpt_fit_range=args.genPtFitRange,
     )
     res["hZeroPixelProb"] = hprob
@@ -167,6 +174,8 @@ res["meta"] = {
     "inputFilePixelHits": args.inputFilePixelHits,
     "genPtFitRange": args.genPtFitRange,
 }
+if not args.noResponse:
+    res["meta"]["responsePtRange"] = response_pt_range
 
 with lz4.frame.open(args.outfile, "wb") as fout:
     pickle.dump(res, fout, protocol=pickle.HIGHEST_PROTOCOL)
