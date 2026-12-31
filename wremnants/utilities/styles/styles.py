@@ -420,6 +420,17 @@ nuisance_grouping = {
         "recoil_syst",
         "recoil_syst_tmp",
     ],
+    "mass": common_groups
+    + [
+        "scaleCrctn",
+        "scaleClosCrctn",
+        "scaleClosACrctn",
+        "scaleClosMCrctn",
+        "resolutionCrctn",
+        "pixelMultiplicityStat",
+        "expNoCalib",
+        "theory_qcd",
+    ],
     "width": common_groups
     + [
         "angularCoeffs",
@@ -751,6 +762,9 @@ impact_labels = {
     "resumTNP_gamma_cusp": "resum. TNP Γ<sub>cusp</sub>",
     "resumTNP_h_qqV": "resum. TNP Hard func.",
     "resumTNP_s": "resum. TNP Soft func.",
+    "scaleCrctn": "Muon scale",
+    "scaleClosACrctn": "Muon scale closure (A)",
+    "scaleClosCrctn": "Muon scale closure"
 }
 
 
