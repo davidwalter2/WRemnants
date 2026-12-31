@@ -1,6 +1,8 @@
 import concurrent.futures
 import os
+import tempfile
 import time
+from contextlib import contextmanager
 
 import h5py
 import hist
@@ -293,10 +295,8 @@ def _add_scetlib_corr_meta(meta_info, args):
         logger.debug(f"No SCETlib NP runcard in the correction {theory_corr[0]}")
 
 
-def write_analysis_output(results, outfile, args, name_append=[]):
-    analysis_debug_output(results)
-
-    to_append = name_append[:]
+def _analysis_output_path(outfile, args, name_append=()):
+    to_append = list(name_append)
     if args.theoryCorr and not args.theoryCorrAltOnly:
         to_append.append(args.theoryCorr[0] + "_Corr")
     if args.maxFiles is not None:
@@ -318,8 +318,47 @@ def write_analysis_output(results, outfile, args, name_append=[]):
             os.makedirs(args.outfolder)
         outfile = os.path.join(args.outfolder, outfile)
 
-    if args.appendOutputFile:
-        outfile = args.appendOutputFile
+    return args.appendOutputFile or outfile
+
+
+@contextmanager
+def analysis_output_batches(outfile, args):
+    """Publish a sequential production only when all its event loops succeed.
+
+    Use the destination filesystem so the final rename is atomic. Explicit
+    appends to existing files retain their in-place semantics.
+    """
+    dest = _analysis_output_path(outfile, args)
+    if not args.sequentialEventLoops or (
+        args.appendOutputFile and os.path.isfile(dest)
+    ):
+        if args.sequentialEventLoops:
+            logger.warning("Explicit append updates the existing file after each batch")
+        yield lambda results: _write_results(
+            results, dest, args, bool(args.appendOutputFile)
+        )
+        return
+
+    with tempfile.TemporaryDirectory(
+        dir=os.path.dirname(os.path.abspath(dest)), prefix=".histmaker-"
+    ) as tmp:
+        partial = os.path.join(tmp, "partial.hdf5")
+        yield lambda results: _write_results(
+            results, partial, args, os.path.isfile(partial)
+        )
+        if os.path.isfile(partial):
+            os.replace(partial, dest)
+            logger.info(f"Completed sequential production in {dest}")
+
+
+def write_analysis_output(results, outfile, args, name_append=()):
+    dest = _analysis_output_path(outfile, args, name_append)
+    return _write_results(results, dest, args, bool(args.appendOutputFile))
+
+
+def _write_results(results, outfile, args, append):
+    analysis_debug_output(results)
+    if append:
         if os.path.isfile(outfile):
             logger.info(f"Analysis output will be appended to file {outfile}")
             open_as = "a"

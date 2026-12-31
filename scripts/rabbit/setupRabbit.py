@@ -1625,6 +1625,15 @@ def _unfolding_inputs(args):
                 )
             if w.get("unfoldingInclusive", False) != z.get("unfoldingInclusive", False):
                 raise ValueError("W and Z must agree on --unfoldingInclusive")
+            if not w.get("unfoldingInclusive"):
+                if "eta" in w and "eta" in z and w["eta"][2] != z["eta"][2]:
+                    raise ValueError(
+                        "W and Z need the same upper --eta edge for the Z fiducial region"
+                    )
+                if z.get("mll") and tuple(z["mll"]) != binning.get_default_mz_window():
+                    raise ValueError(
+                        "The Z response in W uses the default dilepton --mll window"
+                    )
             if not w.get("unfoldingInclusive") and "pt" in w and "pt" in z:
                 w_range = w.get("unfoldingPtZ") or w["pt"][1:]
                 if tuple(w_range) != tuple(z["pt"][1:]):

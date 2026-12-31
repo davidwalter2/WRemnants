@@ -139,6 +139,7 @@ jobs:
           scripts/tests/test_correlate_signal_mcstat.py
           scripts/tests/test_nominal_out_of_acceptance.py
           scripts/tests/test_scale_remainder.py
+          scripts/tests/test_sequential_output.py
           scripts/tests/test_folded_response_quantiles.py
           scripts/tests/test_quantile_splines.py
           scripts/tests/test_bsm_theory_weights.py

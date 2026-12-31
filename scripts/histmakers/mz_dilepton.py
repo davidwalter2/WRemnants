@@ -36,9 +36,9 @@ from wremnants.production import (
 from wremnants.production.datasets.dataset_tools import getDatasets
 from wremnants.production.histmaker_tools import (
     aggregate_groups,
+    analysis_output_batches,
     make_quantile_helper,
     scale_to_data,
-    write_analysis_output,
 )
 from wums import logging
 
@@ -2991,37 +2991,35 @@ if fail_mass_axis is not None:
 # With sequential loops hold only one dataset's tensors at a time.
 stream = args.sequentialEventLoops
 dataset_sets = ([d] for d in reversed(datasets)) if stream else [datasets]
-for batch in dataset_sets:
-    resultdict = narf.build_and_run(batch[::-1], build_graph)
-    for channel in channels:
-        systematics.normalize_ps_weight_hists(resultdict, base_name=channel)
-    if folded_response_helpers is not None:
-        muon_calibration.convert_folded_response_hists(
-            resultdict,
-            folded_response_helpers,
-            base_names=insitu_mass.folded_channels(resultdict),
-        )
-    if not args.noScaleToData:
-        scale_to_data(resultdict)
-        aggregate_groups(batch, resultdict, args.aggregateGroups)
-    if args.insituPromptOnlyFails:
-        top_names = ["Top"]
-        top_names.extend(d.name for d in batch if d.group == "Top")
-        insitu_mass.extract_nonprompt_top(resultdict, top_names)
-    if fail_mass_axis is not None:
-        for dataset in batch:
-            if dataset.is_data:
-                insitu_mass.add_mass_volumes(
-                    resultdict[dataset.name],
-                    {
-                        "failIso": quantile_helper_failIso,
-                        "failHLT": quantile_helper_failHLT,
-                    },
-                )
+outfile = os.path.splitext(os.path.basename(__file__))[0] + ".hdf5"
+with analysis_output_batches(outfile, args) as save_batch:
+    for batch in dataset_sets:
+        resultdict = narf.build_and_run(batch[::-1], build_graph)
+        for channel in channels:
+            systematics.normalize_ps_weight_hists(resultdict, base_name=channel)
+        if folded_response_helpers is not None:
+            muon_calibration.convert_folded_response_hists(
+                resultdict,
+                folded_response_helpers,
+                base_names=insitu_mass.folded_channels(resultdict),
+            )
+        if not args.noScaleToData:
+            scale_to_data(resultdict)
+            aggregate_groups(batch, resultdict, args.aggregateGroups)
+        if args.insituPromptOnlyFails:
+            top_names = ["Top"]
+            top_names.extend(d.name for d in batch if d.group == "Top")
+            insitu_mass.extract_nonprompt_top(resultdict, top_names)
+        if fail_mass_axis is not None:
+            for dataset in batch:
+                if dataset.is_data:
+                    insitu_mass.add_mass_volumes(
+                        resultdict[dataset.name],
+                        {
+                            "failIso": quantile_helper_failIso,
+                            "failHLT": quantile_helper_failHLT,
+                        },
+                    )
 
-    outfile = write_analysis_output(
-        resultdict, f"{os.path.basename(__file__).replace('py', 'hdf5')}", args
-    )
-    if stream:
-        args.appendOutputFile = outfile
+        save_batch(resultdict)
         del resultdict

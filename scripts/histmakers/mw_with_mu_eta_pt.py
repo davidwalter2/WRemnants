@@ -41,12 +41,12 @@ from wremnants.production.datasets.dataset_tools import getDatasets
 from wremnants.production.helicity_utils_polvar import makehelicityWeightHelper_polvar
 from wremnants.production.histmaker_tools import (
     aggregate_groups,
+    analysis_output_batches,
     define_norm_weight_nRecoVtx,
     get_run_lumi_edges,
     make_muon_dxybs_axis,
     make_muon_phi_axis,
     scale_to_data,
-    write_analysis_output,
 )
 from wremnants.production.low_mass_dimuon import LowMassDimuonTemplates
 
@@ -3426,36 +3426,35 @@ else:
 template_names = (
     ["nominal", "lowMassDimuon"] if args.invertLowMassDimuonVeto else ["nominal"]
 )
-for loop_datasets in dataset_sets:
-    resultdict = narf.build_and_run(loop_datasets, build_graph)
-    systematics.normalize_ps_weight_hists(resultdict)
-    if folded_response_helpers is not None:
-        muon_calibration.convert_folded_response_hists(
-            resultdict, folded_response_helpers, base_names=template_names
-        )
-    for base_name in template_names:
-        if (
-            not args.onlyMainHistograms
-            and args.muonScaleVariation == "smearingWeightsGaus"
-        ):
-            logger.debug("Apply smearingWeights")
-            muon_calibration.transport_smearing_weights_to_reco(
-                resultdict,
-                smearing_weights_procs,
-                nonClosureScheme=args.nonClosureScheme,
-                base_name=base_name,
+outfile = os.path.splitext(os.path.basename(__file__))[0] + ".hdf5"
+with analysis_output_batches(outfile, args) as save_batch:
+    for loop_datasets in dataset_sets:
+        resultdict = narf.build_and_run(loop_datasets, build_graph)
+        systematics.normalize_ps_weight_hists(resultdict)
+        if folded_response_helpers is not None:
+            muon_calibration.convert_folded_response_hists(
+                resultdict, folded_response_helpers, base_names=template_names
             )
-        if args.validationHists:
-            muon_validation.muon_scale_variation_from_manual_shift(
-                resultdict, base_name=base_name
-            )
+        for base_name in template_names:
+            if (
+                not args.onlyMainHistograms
+                and args.muonScaleVariation == "smearingWeightsGaus"
+            ):
+                logger.debug("Apply smearingWeights")
+                muon_calibration.transport_smearing_weights_to_reco(
+                    resultdict,
+                    smearing_weights_procs,
+                    nonClosureScheme=args.nonClosureScheme,
+                    base_name=base_name,
+                )
+            if args.validationHists:
+                muon_validation.muon_scale_variation_from_manual_shift(
+                    resultdict, base_name=base_name
+                )
 
-    if not args.noScaleToData and not args.sequentialEventLoops:
-        scale_to_data(resultdict)
-        aggregate_groups(loop_datasets, resultdict, groups_to_aggregate)
+        if not args.noScaleToData and not args.sequentialEventLoops:
+            scale_to_data(resultdict)
+            aggregate_groups(loop_datasets, resultdict, groups_to_aggregate)
 
-    fout = f"{os.path.basename(__file__).replace('py', 'hdf5')}"
-    fout = write_analysis_output(resultdict, fout, args)
-    if not args.appendOutputFile:
-        args.appendOutputFile = fout
-    resultdict = None
+        save_batch(resultdict)
+        del resultdict

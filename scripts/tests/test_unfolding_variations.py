@@ -207,6 +207,16 @@ def test_simultaneous_inputs_use_nominal_z(monkeypatch):
         resolve(inputs)
     meta["w"]["args"]["unfoldingPtZ"] = [26, 65]
     assert resolve(inputs)[3] == [0, 0, 2]
+    meta["z"]["args"]["eta"] = [48, -2.4, 2.4]
+    meta["w"]["args"]["eta"] = [42, -2.1, 2.1]
+    with pytest.raises(ValueError, match="--eta"):
+        resolve(inputs)
+    meta["w"]["args"]["eta"] = [24, -2.4, 2.4]
+    meta["z"]["args"]["mll"] = [70, 110]
+    with pytest.raises(ValueError, match="--mll"):
+        resolve(inputs)
+    meta["z"]["args"]["mll"] = [60, 120]
+    assert resolve(inputs)[3] == [0, 0, 2]
     inputs.unfoldingScalemap.append("otherfit")
     with pytest.raises(ValueError, match="same --genAxes"):
         resolve(inputs)
