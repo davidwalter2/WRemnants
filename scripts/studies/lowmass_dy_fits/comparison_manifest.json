@@ -1,0 +1,26 @@
+[
+  {
+    "key": "sr_x1p26",
+    "label": "SR, MC stat \u00d71.26",
+    "reference": "/ceph/submit/data/user/d/david_w/WMassAnalysis/rabbit_results/261112_RecoilCalibrationDileptonWide/WMass_eta_pt_charge_recoilWide_x1p26/fitresults_bbLite_x1p26_fisher.hdf5",
+    "new": "/ceph/submit/data/user/d/david_w/WMassAnalysis/rabbit_results/261115_RecoilCalibrationDileptonWide_Zmumu2to10/WMass_eta_pt_charge_lowMassDY_x1p26/fitresults_x1p26.hdf5"
+  },
+  {
+    "key": "sr_kfold",
+    "label": "SR, k-fold",
+    "reference": "/ceph/submit/data/user/d/david_w/WMassAnalysis/rabbit_results/261112_RecoilCalibrationDileptonWide/WMass_eta_pt_charge_recoilWide/fitresults_bbLite_kfold_fisher.hdf5",
+    "new": "/ceph/submit/data/user/d/david_w/WMassAnalysis/rabbit_results/261115_RecoilCalibrationDileptonWide_Zmumu2to10/WMass_eta_pt_charge_lowMassDY_kfold/fitresults_kfold.hdf5"
+  },
+  {
+    "key": "abcd_x1p26",
+    "label": "Extended ABCD, MC stat \u00d71.26",
+    "reference": "/ceph/submit/data/user/d/david_w/WMassAnalysis/rabbit_results/261112_RecoilCalibrationDileptonWide/WMass_eta_pt_charge_relIso_mt_recoilWide/fitresults_bbLite_x1p26.hdf5",
+    "new": "/ceph/submit/data/user/d/david_w/WMassAnalysis/rabbit_results/261115_RecoilCalibrationDileptonWide_Zmumu2to10/WMass_eta_pt_charge_relIso_mt_lowMassDY_x1p26/fitresults_x1p26.hdf5"
+  },
+  {
+    "key": "abcd_kfold",
+    "label": "Extended ABCD, k-fold",
+    "reference": "/ceph/submit/data/user/d/david_w/WMassAnalysis/rabbit_results/261112_RecoilCalibrationDileptonWide/WMass_eta_pt_charge_relIso_mt_recoilWide_mcStatFolds2/fitresults_bbLite_kfold_bound0p5_maxDev0p1.hdf5",
+    "new": "/ceph/submit/data/user/d/david_w/WMassAnalysis/rabbit_results/261115_RecoilCalibrationDileptonWide_Zmumu2to10/WMass_eta_pt_charge_relIso_mt_lowMassDY_kfold/fitresults_kfold.hdf5"
+  }
+]

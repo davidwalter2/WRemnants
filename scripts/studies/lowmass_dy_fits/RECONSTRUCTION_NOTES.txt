@@ -1,0 +1,66 @@
+DY 2–10 GeV reconstruction study, 2026-11-15
+
+Population: the low-mass DY background surviving the W selection, separately
+in Bx, B, D/SR, Ax, A and C. The user explicitly confirmed this denominator.
+Use the exact 1,276 source files saved in the extended histogram result, not
+a fresh directory listing of the still-growing production.
+
+run_reco_diagnostics.py replays the histogram's saved arguments through the
+existing W histogram maker. The opt-in diagnostic hook books additional
+histograms beside nominal and does not alter event selection or weights.
+Execution-only changes select this dataset, bound the thread count, disable
+auxiliary/systematic bookkeeping and MC fold splitting, and preserve unscaled
+outputs with --noScaleToData. The original event weight sum is retained so
+expected yields can be normalized explicitly with cross section and data
+luminosity. The _raw histograms remain literal selected MC counts.
+
+Two distinct questions are reported:
+1. Literal NanoAOD Muon multiplicity, and whether extra stored muons have raw
+   pT > 15 GeV and |eta| < 2.4. These extra objects can be unrelated to the DY.
+2. The partner of the selected DY muon. This uses an opposite-sign pair of
+   exactly two prompt, stable generated muons. Missing/ambiguous truth
+   associations remain explicit categories. The primary partner association
+   is the NanoAOD Muon_genPartIdx; separate geometric alternatives audit
+   matching dependence and are not evidence for a merged detector track.
+
+The configured veto requires loose ID, |dxyBS| < 0.05 cm, valid corrected
+charge, a high-purity global muon, standalone pT > 15 GeV, at least one valid
+standalone hit, standalone/corrected deltaR < 0.3, corrected pT > 15 GeV and
+|corrected eta| < 2.4. Medium ID and isolation are not veto requirements.
+Failure flags overlap, so their percentages need not sum to 100%.
+
+The saved setup uses cvhBadModules=sf. It includes a weighted branch of
+two-veto-muon events where one muon is deliberately removed from the veto
+collection to model a data CVH-refit inefficiency. That muon remains in the
+NanoAOD. These events must be identified separately from physical missing
+muons; the pilot verified that the extra muon passing all original veto cuts
+is precisely such a CVH contribution.
+
+Storage and matching limitations:
+The actual production bundle uses Run2_2016,run2_nanoAOD_106Xv2. Its Nano
+Muon filter is pT > 15 OR (pT > 3 AND one of the accepted muon IDs), without
+an explicit eta cut. Thus no stored partner below 3 GeV is expected by
+construction, and missing partners between 3 and 15 GeV can reflect Nano ID
+pruning. Muon_genPartIdx uses deltaR < 0.3, relative pT difference < 0.5,
+one-to-one ambiguity resolution and no charge check. It is not hit truth.
+
+MiniAOD retains slimmedMuons, packedPFCandidates and lostTracks, but applies
+its own muon and track storage selections. A positive match can establish a
+Nano-only loss or an available second track. Missing MiniAOD objects cannot
+prove no reconstructed track existed. Full generalTracks and intermediate
+RECO were not retained. Nano IsoTrack also imposes momentum, isolation and
+overlap cuts and is not a complete generic-track collection.
+
+A close generated pair with only one stored muon is a diagnostic candidate,
+not proof of track merging. Conditional distributions versus pair deltaR
+with generated partner pT > 3 or > 15 GeV separate some momentum-threshold
+effects. A causal merging claim requires additional reconstruction evidence.
+
+Source references:
+/work/submit/david_w/261009_lowmassDYMM_production/nano/CMSSW_10_6_26/src/PhysicsTools/NanoAOD/python/muons_cff.py
+/work/submit/david_w/261009_lowmassDYMM_production/nano/CMSSW_10_6_26/src/PhysicsTools/NanoAOD/python/isotracks_cff.py
+/cvmfs/cms.cern.ch/slc7_amd64_gcc700/cms/cmssw/CMSSW_10_6_25/src/PhysicsTools/PatAlgos/python/slimming/miniAOD_tools.py
+
+The pilot's selected-event snapshot supports indexed MiniAOD checks without
+scanning or staging complete remote files. probe_mini_events.py and its
+runtime wrapper preserve the requested event IDs and product errors.

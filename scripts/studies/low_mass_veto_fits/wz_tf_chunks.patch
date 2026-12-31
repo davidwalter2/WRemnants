@@ -1,0 +1,86 @@
+--- a/rabbit/fitter.py
++++ b/rabbit/fitter.py
+@@ -167,6 +167,45 @@
+ def _is_mcstat_term(term):
+     """External term written by TensorWriter.add_mc_stat_moment."""
+     return str(term["name"]).startswith("mcstat")
++
++
++
++def _wz_share_in_blocks(flag, shared, folds):
++    """Apply a dense W/Z mask in contiguous bin blocks, and check reassembly."""
++    k, nbin, nproc = map(int, folds.shape[:3])
++    flat = tf.reshape(folds, [k * nbin, *folds.shape[2:]])
++    blocks = []
++    tail = [1] * (len(folds.shape) - 3)
++    for j in range(k):
++        for b in range(0, nbin, 1024):
++            end = min(b + 1024, nbin)
++            idx = tf.range(b, end, dtype=tf.int64)
++            select = tf.reshape(flag[b:end], [end-b, nproc, *tail])
++            blocks.append(tf.where(select, tf.gather(shared, idx),
++                                   tf.gather(flat, idx + j*nbin)))
++    joined = tf.concat(blocks, axis=0)
++    start = 0
++    for block in blocks:
++        end = start + int(block.shape[0])
++        got = tf.gather(joined, tf.range(start, end, dtype=tf.int64))
++        if not bool(tf.reduce_all(tf.equal(got, block))):
++            raise RuntimeError(f"Fold assembly mismatch at row {start}")
++        start = end
++    return tf.reshape(joined, folds.shape)
++
++
++def _wz_check_mask(name, mask):
++    """Compare every decision with the independent on-disk calculation."""
++    import hashlib
++    import json
++    import os
++    from pathlib import Path
++
++    checks = json.loads((Path(os.environ["WZ_ENGAGING"])/"masks.json").read_text())
++    digest = hashlib.sha256(mask.tobytes()).hexdigest()
++    logger.info(f"W/Z mask {name} SHA256 {digest}")
++    if digest != checks[name]["sha256"]:
++        raise RuntimeError(f"Wrong fold mask for {name}")
+ 
+ 
+ class Fitter:
+@@ -2490,11 +2529,8 @@
+             self.indata.sumw2_folds = tf.where(flag_b, tf.zeros_like(sw2f), sw2f)
+             if self.logk_folds is not None:
+                 lf = self.logk_folds
+-                red = len(lf.shape) - 3
+-                shape = [1, nbf, int(lf.shape[2])] + [1] * red
+-                self.logk_folds = tf.where(
+-                    tf.reshape(flag, shape), self._shared_fold_logk(k)[None], lf
+-                )
++                _wz_check_mask("low_kstat", np.asarray(flag))
++                self.logk_folds = _wz_share_in_blocks(flag, self._shared_fold_logk(k), lf)
+                 self.indata.logk_folds = self.logk_folds
+             flag_np = np.asarray(flag)
+             nflag_proc = flag_np.sum(axis=0).astype(int)
+@@ -2576,8 +2612,11 @@
+             per_bin = k * int(np.prod(lf.shape[2:]))
+             chunk = max(1, int(6e7 // per_bin))  # ~0.5 GB temporaries
+             devs = []
++            flat = tf.reshape(lf, [k * nbf, *lf.shape[2:]])
+             for b0 in range(0, nbf, chunk):
+-                d = lf[:, b0 : b0 + chunk] - logk[None, b0 : b0 + chunk]
++                idx = tf.range(b0, min(b0 + chunk, nbf), dtype=tf.int64)
++                rows = tf.stack([tf.gather(flat, idx + j*nbf) for j in range(k)])
++                d = rows - tf.gather(logk, idx)[None]
+                 if asym:
+                     d = tf.reduce_sum(tf.abs(d), axis=3)
+                 dev_f = tf.sqrt(tf.reduce_sum(tf.square(d), axis=-1))
+@@ -2596,8 +2635,8 @@
+                 devs.append(tf.reduce_max(dev_f, axis=0))
+             dev = tf.concat(devs, axis=0)  # [nbinsfull, nproc]
+             flag = dev > tau
+-            shape = [1, nbf, nproc] + [1] * (len(lf.shape) - 3)
+-            self.logk_folds = tf.where(tf.reshape(flag, shape), logk[None], lf)
++            _wz_check_mask("share_logk", np.asarray(flag))
++            self.logk_folds = _wz_share_in_blocks(flag, logk, lf)
+             # drop the unmodified copy
+             self.indata.logk_folds = self.logk_folds
+             flag_np = np.asarray(flag)

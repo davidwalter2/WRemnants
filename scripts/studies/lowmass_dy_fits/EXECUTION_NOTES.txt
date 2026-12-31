@@ -1,0 +1,45 @@
+2026-11-15 low-mass DY comparison
+
+The comparison manifest lists the four reference and new fit results. The
+inflated fits scale the MC statistical uncertainty of all simulated
+processes by 1.26. The k-fold fits use uninflated MC statistical uncertainties.
+Fit commands and diagnostics are retained in the logs and comparison output.
+
+The fit implementation is the existing rabbit checkout
+/work/submit/david_w/rabbit_wt/261110_fakeFolds at
+33fe3dd32292221711576513c255cfe6acb45231, matching the reference fits.
+SR fits use Fisher covariance; simultaneous fits use observed covariance.
+The simultaneous k-fold fit uses bound 0.5 and maximum deviation 0.1.
+
+Setup execution incident:
+The shell wrapper was edited while setup jobs were running. After the Python
+tensor writer completed, the running shells read the changed wrapper tail
+at their old offsets and returned syntax-error status 2. The original setup
+logs and status files are retained unchanged. All four completed tensors were
+independently audited before fitting, including finite data, reference bin
+and nuisance ordering, inflation factors, and fold consistency. Fits were
+then launched directly with the corrected wrapper. The setup status files
+therefore record the wrapper error, not successful end-to-end shell exits.
+The tensor audit is saved as tensor_audit.json in the execution log directory.
+Do not edit scripts while running shells may still read them.
+
+Shape exports:
+export_shapes.sh uses --externalPostfit with the completed simultaneous
+x1.26 fit and --noFit. It writes a separate *_shapes.hdf5 result for both the
+with-DY and without-DY samples, preserving the original fit result files.
+It saves pT distributions for all six extended-ABCD regions, both summed over
+charge and retaining charge. Each gallery contains prefit and postfit plots
+for the charge sum and each charge separately, in PNG and PDF with logs.
+shape_audit.json records identical fitted parameters and variances, finite
+histograms, matching process and charge sums, and identical data between
+the two samples. The original fit result modification times were unchanged.
+
+Execution logs and audits:
+/ceph/submit/data/user/d/david_w/WMassAnalysis/logs/261115_RecoilCalibrationDileptonWide_Zmumu2to10
+
+Published figures and numerical comparisons:
+https://submit.mit.edu/~david_w/WMass/261115_mw_lowMassDY/
+
+The report distinguishes optimizer diagnostic status from shell process
+exit status. Its finite/positive variance check concerns diagonal variances;
+it is not an eigenvalue test of the complete covariance matrix.
