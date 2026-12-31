@@ -482,7 +482,7 @@ def define_theory_weights_and_corrs(
     if (
         vp_table
         and dataset_name in samples.zprocs_emu_minnlo
-        and dataset_name.startswith(("Zmumu2to10", "Zmumu10to50"))
+        and dataset_name.startswith(("Zmumu0p2to2", "Zmumu2to10", "Zmumu10to50"))
     ):
         if not df.HasColumn("massVlhe"):
             raise ValueError(
