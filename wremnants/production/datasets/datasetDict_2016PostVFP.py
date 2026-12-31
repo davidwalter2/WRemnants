@@ -239,6 +239,23 @@ dataDict = {
         "xsec_dn": 3.588e01,
         "group": "PhotonInduced",
     },
+    # muon-only versions with a muon filter, cross sections from GenXSecAnalyzer (as on 261021_dev)
+    "QGToDYQTo2Mu_2016PostVFP": {
+        "filepaths": [
+            "{BASE_PATH}/QGToDYQTo2Mu_TuneCP5_13TeV-pythia8-photos/NanoV9MCPostVFP_{NANO_PROD_TAG}",
+        ],
+        "xsec": 3.297e-01,
+        "group": "PhotonInduced",
+    },
+    "QGToWQToMuNu_2016PostVFP": {
+        "filepaths": [
+            "{BASE_PATH}/QGToWQToMuNu_TuneCP5_13TeV-pythia8-photos/NanoV9MCPostVFP_{NANO_PROD_TAG}",
+        ],
+        "xsec": 1.032e01,
+        "xsec_up": 1.032e01 * 4.827 / 4.224,
+        "xsec_dn": 1.032e01 * 3.588 / 4.224,
+        "group": "PhotonInduced",
+    },
     "WtoNMuMass5_2016PostVFP": {
         "filepaths": [
             "{BASE_PATH}/WtoNMu_MN-5-V-0p001_TuneCP5_13TeV_madgraph-pythia8/NanoV9MCPostVFP_{NANO_PROD_TAG}",
